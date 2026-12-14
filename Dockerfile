@@ -32,6 +32,9 @@ RUN apk add --no-cache \
 
 RUN echo "allowed_users=anybody" > /etc/X11/Xwrapper.config
 
+# Версия образа
+COPY VERSION /opt/rdp/.version
+
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
