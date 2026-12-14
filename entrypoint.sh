@@ -8,41 +8,61 @@ if [ ! -f "$USERS_CONF" ]; then
   echo "FATAL: $USERS_CONF not found - check mountlists" >&2
   exit 1
 fi
-# страховка от CRLF, если конфиг правили с Windows
-sed -i 's/\r$//' "$USERS_CONF"
+
+# страховка от CRLF и BOM (GNU sed из пакета sed)
+sed -i '1s/^\xEF\xBB\xBF//; s/\r$//' "$USERS_CONF"
+chmod 600 "$USERS_CONF"
 
 mkdir -p /opt/rdp/profiles
-chmod 755 /opt/rdp/profiles
+chmod 750 /opt/rdp/profiles
 
 CREATED=0
 while IFS=':' read -r login pass rest; do
-  case "$login" in ''|\#*) continue ;; esac
+  case "$login" in ''|\#*|*[!A-Za-z0-9_-]*) continue ;; esac
+  [ -z "$pass" ] && { echo "WARN: empty pass for $login" >&2; continue; }
+  
   id "$login" >/dev/null 2>&1 || adduser -D -h "/home/$login" -s /bin/bash "$login"
   echo "$login:$pass" | chpasswd
+  
   mkdir -p "/opt/rdp/profiles/$login"
+  chmod 700 "/opt/rdp/profiles/$login"
   chown "$login:$login" "/opt/rdp/profiles/$login"
+  
   [ -d "/home/$login/.ffprof" ] && [ ! -L "/home/$login/.ffprof" ] && rm -rf "/home/$login/.ffprof"
   [ ! -L "/home/$login/.ffprof" ] && ln -sf "/opt/rdp/profiles/$login" "/home/$login/.ffprof"
   CREATED=$((CREATED+1))
 done < "$USERS_CONF"
 
-# конфиг есть, но валидных строк нет - тоже авария
 if [ "$CREATED" -eq 0 ]; then
   echo "FATAL: no valid users in $USERS_CONF" >&2
   exit 1
 fi
 
-mkdir -p /run/dbus /var/run/xrdp /tmp/.X11-unix
+mkdir -p /run/dbus /var/run/xrdp /tmp/.X11-unix /etc/xrdp
 chmod 1777 /tmp/.X11-unix
 rm -f /run/dbus/dbus.pid /var/run/xrdp-sesman.pid /var/run/xrdp.pid /var/run/xrdp/*.pid /tmp/.X*-lock
 rm -f /tmp/.X11-unix/X*
 pkill -9 xrdp-sesman 2>/dev/null || true
 pkill -9 xrdp 2>/dev/null || true
 
-mount -o remount,size=1G /dev/shm 2>/dev/null || true
+# /dev/shm remount требует CAP_SYS_ADMIN, если нет - пишем WARN, но не падаем
+mount -o remount,size=1G /dev/shm 2>/dev/null || echo "WARN: /dev/shm remount failed (use shm_size: 1024m in compose)" >&2
 
+# xrdp.ini: оптимизация + TLS + отключение проброса дисков
 sed -i 's/^max_bpp=.*/max_bpp=16/' /etc/xrdp/xrdp.ini
 grep -q '^tcp_nodelay' /etc/xrdp/xrdp.ini || echo 'tcp_nodelay=true' >> /etc/xrdp/xrdp.ini
+
+# Генерация self-signed TLS cert, если нет
+if [ ! -f /etc/xrdp/cert.pem ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout /etc/xrdp/key.pem -out /etc/xrdp/cert.pem -days 3650 -subj "/CN=mikrotik-rdp" 2>/dev/null
+fi
+sed -i 's/^security_layer=.*/security_layer=tls/' /etc/xrdp/xrdp.ini
+sed -i 's/^certificate=.*/certificate=\/etc\/xrdp\/cert.pem/' /etc/xrdp/xrdp.ini
+sed -i 's/^key_file=.*/key_file=\/etc\/xrdp\/key.pem/' /etc/xrdp/xrdp.ini
+grep -q '^ssl_protocols' /etc/xrdp/xrdp.ini || echo 'ssl_protocols=TLSv1.2,TLSv1.3' >> /etc/xrdp/xrdp.ini
+
+# Отключаем drive redirection (rdpdr, drdynvc), оставляем звук и клипборд
+sed -i 's/^AllowChannels=.*/AllowChannels=rdpsnd,cliprdr/' /etc/xrdp/xrdp.ini
 
 # wrapper FF: свой профиль у каждого пользователя, один инстанс на пользователя
 cat > /usr/local/bin/myff <<'FFEOF'
@@ -53,12 +73,13 @@ firefox-esr -profile "$H/.ffprof" &
 FFEOF
 chmod +x /usr/local/bin/myff
 
+# menu.xml: заменили несуществующий xterm на lxterminal
 cat > /etc/xdg/openbox/menu.xml <<'MENUEOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu xmlns="http://openbox.org/3.4/menu">
 <menu id="root-menu" label="Menu">
   <item label="Firefox"><action name="Execute"><command>myff</command></action></item>
-  <item label="Xterm"><action name="Execute"><command>xterm</command></action></item>
+  <item label="Terminal"><action name="Execute"><command>lxterminal</command></action></item>
   <item label="Завершить сессию"><action name="Exit"/></item>
 </menu>
 </openbox_menu>
@@ -73,8 +94,7 @@ eval $(dbus-launch --sh-syntax)
 export DBUS_SESSION_BUS_ADDRESS
 export MOZ_DISABLE_CONTENT_SANDBOX=1
 
-# дефолты сессии + пер-пользовательский конфиг
-START_FF=yes; START_XTERM=yes; START_PANEL=yes
+START_FF=yes; START_TERMINAL=yes; START_PANEL=yes
 KB_LAYOUT="us,ru"; KB_OPTION="grp:alt_shift_toggle"
 [ -f "/opt/rdp/session.d/$U.conf" ] && . "/opt/rdp/session.d/$U.conf"
 
@@ -96,7 +116,7 @@ EOF
 if [ ! -f "$HOME/.xbindkeysrc" ]; then cat > "$HOME/.xbindkeysrc" <<'KBEOF'
 "myff"
   control+alt + f
-"xterm"
+"lxterminal"
   control+alt + t
 KBEOF
 fi
@@ -104,7 +124,7 @@ fi
 openbox-session &
 WMPID=$!
 if [ "$START_PANEL" = yes ]; then tint2 & fi
-if [ "$START_XTERM" = yes ]; then xterm -geometry 100x30 & fi
+if [ "$START_TERMINAL" = yes ]; then lxterminal --geometry=100x30 & fi
 xbindkeys &
 setxkbmap -layout "$KB_LAYOUT" -option "$KB_OPTION"
 sleep 1
@@ -113,13 +133,30 @@ wait $WMPID
 WMEOF
 chmod +x /etc/xrdp/startwm.sh
 
+# Trap для корректного SIGTERM (graceful shutdown детей)
+cleanup() {
+  pkill -TERM xrdp-sesman 2>/dev/null || true
+  pkill -TERM dbus-daemon 2>/dev/null || true
+  wait
+}
+trap cleanup TERM INT
+
 dbus-daemon --system --fork || true
 /usr/sbin/xrdp-sesman --nodaemon >/var/log/sesman.log 2>&1 &
-for i in $(seq 1 10); do
-  netstat -tln | grep -q ':3350 ' && break
-  sleep 1
+
+# Readiness-чек xrdp 0.10: unix-сокет sesman (НЕ TCP 3350)
+for i in $(seq 1 30); do
+  [ -S /var/run/xrdp/sesman.socket ] && break
+  sleep 0.5
 done
-if ! netstat -tln | grep -q ':3350 '; then
-  echo "sesman failed:" >&2; cat /var/log/sesman.log >&2; exit 1
+
+if [ ! -S /var/run/xrdp/sesman.socket ]; then
+  echo "sesman failed to start:" >&2
+  cat /var/log/sesman.log >&2
+  exit 1
 fi
+
+# Логи xrdp и sesman в stdout контейнера
+tail -n 0 -F /var/log/xrdp.log /var/log/sesman.log 2>/dev/null &
+
 exec /usr/sbin/xrdp --nodaemon
