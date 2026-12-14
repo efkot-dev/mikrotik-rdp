@@ -2,6 +2,14 @@
 set -e
 
 USERS_CONF=/opt/rdp/users.conf
+VERSION_FILE=/opt/rdp/.version
+
+# Вывод версии в лог
+if [ -f "$VERSION_FILE" ]; then
+  echo "rdp-desktop version: $(cat "$VERSION_FILE")"
+else
+  echo "rdp-desktop version: unknown"
+fi
 
 # без конфига пользователей контейнер не стартует
 if [ ! -f "$USERS_CONF" ]; then
