@@ -1,5 +1,19 @@
 #!/bin/sh
 set -e
+USERS_CONF=/opt/rdp/users.conf
+VERSION_FILE=/etc/rdp-version
+
+if [ -f "$VERSION_FILE" ]; then echo "rdp-desktop version: $(cat "$VERSION_FILE")"; else echo "rdp-desktop version: unknown"; fi
+if [ ! -f "$USERS_CONF" ]; then echo "FATAL: $USERS_CONF not found - check mountlists" >&2; exit 1; fi
+
+# лог в файл на mount, ротация при старте, stdout тихий
+LOGD=/opt/rdp/logs
+EP_LOG="$LOGD/entrypoint.log"
+mkdir -p "$LOGD" 2>/dev/null || true
+if [ -f "$EP_LOG" ]; then
+  tail -n 5000 "$EP_LOG" > "$EP_LOG.tmp" 2>/dev/null && mv "$EP_LOG.tmp" "$EP_LOG"
+fi
+exec >>"$EP_LOG" 2>&1
 
 USERS_CONF=/opt/rdp/users.conf
 VERSION_FILE=/etc/rdp-version
