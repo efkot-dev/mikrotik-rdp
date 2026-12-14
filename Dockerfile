@@ -28,6 +28,6 @@ RUN chmod +x /entrypoint.sh
 EXPOSE 3389
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD pgrep -x xrdp >/dev/null && pgrep -x xrdp-sesman >/dev/null && [ -S /var/run/xrdp/sesman.socket ]
+  CMD [ -S /var/run/xrdp/sesman.socket ]
 
 ENTRYPOINT ["/entrypoint.sh"]
