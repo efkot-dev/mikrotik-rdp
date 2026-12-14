@@ -1,0 +1,9 @@
+.git/
+.github/
+*.md
+*.log
+*.rsc
+users.conf
+users.conf.*
+session.d/
+profiles/
