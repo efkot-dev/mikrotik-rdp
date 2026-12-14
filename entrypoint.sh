@@ -29,12 +29,21 @@ while IFS=':' read -r login pass rest; do
   id "$login" >/dev/null 2>&1 || adduser -D -h "/home/$login" -s /bin/sh "$login"
   echo "$login:$pass" | chpasswd
 
-  mkdir -p "/opt/rdp/profiles/$login"
-  chmod 700 "/opt/rdp/profiles/$login"
-  chown "$login:$login" "/opt/rdp/profiles/$login"
+  # home: гарантируем владельца и права
+  mkdir -p "/home/$login"
+  chown "$login:$login" "/home/$login"
+  chmod 700 "/home/$login"
 
-  [ -d "/home/$login/.ffprof" ] && [ ! -L "/home/$login/.ffprof" ] && rm -rf "/home/$login/.ffprof"
-  [ ! -L "/home/$login/.ffprof" ] && ln -sf "/opt/rdp/profiles/$login" "/home/$login/.ffprof"
+  # профиль на mount: владелец + права
+  mkdir -p "/opt/rdp/profiles/$login"
+  chown "$login:$login" "/opt/rdp/profiles/$login"
+  chmod 700 "/opt/rdp/profiles/$login"
+
+  # symlink .ffprof -> mount (форсим, чистим только реальный каталог)
+  if [ -d "/home/$login/.ffprof" ] && [ ! -L "/home/$login/.ffprof" ]; then
+    rm -rf "/home/$login/.ffprof"
+  fi
+  ln -sfn "/opt/rdp/profiles/$login" "/home/$login/.ffprof"
   CREATED=$((CREATED+1))
 done < "$USERS_CONF"
 
