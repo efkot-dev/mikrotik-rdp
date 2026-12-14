@@ -11,6 +11,7 @@ RUN apk add --no-cache \
     lxterminal \
     openssh-client openssl \
     dbus-x11 xauth sed tzdata \
+    xbindkeys \
     setxkbmap xkeyboard-config \
     ttf-dejavu terminus-font \
     shadow \
