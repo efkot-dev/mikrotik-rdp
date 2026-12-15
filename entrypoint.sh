@@ -105,6 +105,8 @@ cat > /etc/xdg/openbox/menu.xml <<'MENUEOF'
 <menu id="root-menu" label="Menu">
   <item label="Firefox"><action name="Execute"><command>myff</command></action></item>
   <item label="Terminal"><action name="Execute"><command>lxterminal</command></action></item>
+  <item label="Files"><action name="Execute"><command>pcmanfm</command></action></item>
+  <item label="Midnight Commander"><action name="Execute"><command>lxterminal -e mc</command></action></item>
   <item label="Завершить сессию"><action name="Exit"/></item>
 </menu>
 </openbox_menu>
