@@ -7,7 +7,7 @@ if [ -f "$VERSION_FILE" ]; then echo "rdp-desktop version: $(cat "$VERSION_FILE"
 if [ ! -f "$USERS_CONF" ]; then echo "FATAL: $USERS_CONF not found - check mountlists" >&2; exit 1; fi
 
 # лог в файл на mount, ротация при старте, stdout тихий
-LOGD=/opt/rdp/logs
+LOGD=/opt/rdp
 EP_LOG="$LOGD/entrypoint.log"
 mkdir -p "$LOGD" 2>/dev/null || true
 if [ -f "$EP_LOG" ]; then
@@ -33,7 +33,8 @@ sed -i '1s/^\xEF\xBB\xBF//; s/\r$//' "$USERS_CONF"
 chmod 600 "$USERS_CONF"
 
 mkdir -p /opt/rdp/profiles
-chmod 750 /opt/rdp/profiles
+chmod 755 /opt/rdp          # mount-корень должен быть проходимым
+chmod 711 /opt/rdp/profiles # было 750: блокировал traversal владельцу профиля; 711 = проход без листинга имён
 
 CREATED=0
 while IFS=':' read -r login pass rest; do
