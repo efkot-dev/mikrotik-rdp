@@ -7,7 +7,8 @@ RUN apk add --no-cache \
     xrdp xorgxrdp xorg-server \
     xf86-video-dummy xf86-input-libinput \
     openbox tint2 pcmanfm \
-    firefox-esr filezilla \
+    firefox-esr \
+    mc 7zip xarchiver xdg-utils \
     lxterminal \
     openssh-client openssl \
     dbus-x11 xauth sed tzdata \
