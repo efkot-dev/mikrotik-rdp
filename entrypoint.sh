@@ -89,8 +89,13 @@ sed -i 's/^AllowChannels=.*/AllowChannels=rdpsnd,cliprdr/' /etc/xrdp/xrdp.ini
 cat > /usr/local/bin/myff <<'FFEOF'
 #!/bin/sh
 H=$(awk -F: -v u="$(id -un)" '$1==u{print $6}' /etc/passwd)
-pgrep -u "$(id -un)" -x firefox-esr >/dev/null && exit 0
-firefox-esr -profile "$H/.ffprof" &
+if pgrep -u "$(id -un)" -x firefox-esr >/dev/null; then
+  if [ $# -gt 0 ]; then
+    firefox-esr -profile "$H/.ffprof" -new-tab "$@" >/dev/null 2>&1 &
+  fi
+  exit 0
+fi
+firefox-esr -profile "$H/.ffprof" "$@" &
 FFEOF
 chmod +x /usr/local/bin/myff
 
@@ -105,6 +110,21 @@ cat > /etc/xdg/openbox/menu.xml <<'MENUEOF'
 </openbox_menu>
 MENUEOF
 
+cat > /etc/xdg/mimeapps.list <<'MIMEEOF'
+[Default Applications]
+x-scheme-handler/http=firefox-esr.desktop
+x-scheme-handler/https=firefox-esr.desktop
+inode/directory=pcmanfm.desktop
+application/zip=xarchiver.desktop
+application/x-7z-compressed=xarchiver.desktop
+application/x-rar=xarchiver.desktop
+application/vnd.rar=xarchiver.desktop
+application/x-tar=xarchiver.desktop
+application/gzip=xarchiver.desktop
+application/x-bzip2=xarchiver.desktop
+application/x-xz=xarchiver.desktop
+MIMEEOF
+
 cat > /etc/xrdp/startwm.sh <<'WMEOF'
 #!/bin/sh
 U=$(id -un)
@@ -113,6 +133,7 @@ mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 eval $(dbus-launch --sh-syntax)
 export DBUS_SESSION_BUS_ADDRESS
 export MOZ_DISABLE_CONTENT_SANDBOX=1
+export BROWSER=myff
 
 START_FF=yes; START_TERMINAL=yes; START_PANEL=yes
 KB_LAYOUT="us,ru"; KB_OPTION="grp:alt_shift_toggle"
@@ -131,6 +152,7 @@ user_pref("toolkit.telemetry.enabled", false);
 user_pref("browser.cache.disk.enable", true);
 user_pref("browser.cache.disk.capacity", 262144);
 user_pref("browser.cache.memory.capacity", 32768);
+user_pref("browser.shell.checkDefaultBrowser", false);
 EOF
 
 if [ ! -f "$HOME/.xbindkeysrc" ]; then cat > "$HOME/.xbindkeysrc" <<'KBEOF'
