@@ -17,6 +17,7 @@ RUN apk add --no-cache \
     ttf-dejavu terminus-font \
     shadow \
     wine@edge-community \
+    wine-mono@edge-community \
     winetricks@edge-testing \
     freerdp cabextract wget
 
