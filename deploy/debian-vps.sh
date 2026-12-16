@@ -1,22 +1,19 @@
 #!/bin/bash
 # mikrotik-rdp на Debian 13 VPS: host-network, nftables + fail2ban, данные в /srv/rdp
-# запуск:  sudo ADMIN_IPS="203.0.113.5 198.51.100.0/24" bash debian-vps.sh
+# запуск из консоли VPS под root (НЕ через "curl ... | bash" — нужен терминал):
+#   curl -fsSLO https://raw.githubusercontent.com/efkot-dev/mikrotik-rdp/main/deploy/debian-vps.sh
+#   bash debian-vps.sh
 set -euo pipefail
 
 IMAGE="${IMAGE:-ghcr.io/efkot-dev/mikrotik-rdp:latest}"
 DATA="${DATA:-/srv/rdp}"
 RDP_PORT="${RDP_PORT:-33489}"
-RDP_USER="${RDP_USER:-admin}"
 TZ_VALUE="${TZ:-Europe/Moscow}"
 SWAP_SIZE="${SWAP_SIZE:-2G}"
-SSH_PORT="${SSH_PORT:-$(awk '{print $4}' <<<"${SSH_CONNECTION:-}")}"
-SSH_PORT="${SSH_PORT:-22}"
-ADMIN_IPS="${ADMIN_IPS:-${SSH_CLIENT%% *}}"
 
 [ "$(id -u)" = 0 ] || { echo "нужен root"; exit 1; }
 [ "$(uname -m)" = x86_64 ] || { echo "образ только linux/amd64"; exit 1; }
-[ -n "$ADMIN_IPS" ] || { echo "задай ADMIN_IPS=\"IP/CIDR ...\" — иначе RDP будет закрыт всем"; exit 1; }
-echo ">> ssh=$SSH_PORT rdp=$RDP_PORT admins=$ADMIN_IPS data=$DATA"
+echo ">> rdp=$RDP_PORT data=$DATA image=$IMAGE"
 
 # 1. пакеты (docker-cli тянется рекомендацией docker.io — не урезать!)
 export DEBIAN_FRONTEND=noninteractive
@@ -48,56 +45,83 @@ fi
 echo 'vm.swappiness=10' > /etc/sysctl.d/99-rdp.conf
 sysctl -q -w vm.swappiness=10
 
-# 4. данные
+# 4. данные и один пользователь (остальных владелец добавляет руками по README)
 install -d -m 755 "$DATA" "$DATA/Soft" "$DATA/session.d"
-if [ ! -f "$DATA/users.conf" ]; then
-  PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-16)
-  printf '%s:%s\n' "$RDP_USER" "$PASS" > "$DATA/users.conf"
-  echo ">> СОЗДАН $DATA/users.conf : $RDP_USER / $PASS  — сохрани пароль"
-fi
-chmod 600 "$DATA/users.conf"
-touch "$DATA/entrypoint.log"   # без файла jail не стартует
-if [ ! -f "$DATA/session.d/$RDP_USER.conf" ]; then
-  cat > "$DATA/session.d/$RDP_USER.conf" <<EOF
+NEW_LOGIN=""; NEW_PASS=""
+if [ -f "$DATA/users.conf" ]; then
+  echo ">> $DATA/users.conf уже есть — не трогаем. Правь вручную, затем: docker restart rdp-desktop"
+else
+  if [ ! -t 0 ]; then
+    echo "!! Нужен интерактивный терминал (консоль VPS)."
+    echo "   Скачай файл и запусти:  curl -fsSLO <raw-url>/debian-vps.sh && bash debian-vps.sh"
+    echo "   Не запускай через 'curl ... | bash' — stdin занят пайпом."
+    exit 1
+  fi
+  while :; do
+    read -r -p "Логин RDP [A-Za-z0-9_-]: " NEW_LOGIN
+    case "$NEW_LOGIN" in
+      ''|*[!A-Za-z0-9_-]*) echo "  только латиница, цифры, _ и -"; continue ;;
+      root) echo "  root нельзя"; continue ;;
+    esac
+    if getent passwd "$NEW_LOGIN" >/dev/null 2>&1; then
+      echo "  имя занято в системе хоста — выбери другое"; continue
+    fi
+    break
+  done
+  read -r -s -p "Пароль (Enter = сгенерировать 16 символов): " NEW_PASS; echo
+  if [ -z "$NEW_PASS" ]; then
+    NEW_PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-16)
+    echo ">> сгенерирован пароль: $NEW_PASS"
+  else
+    case "$NEW_PASS" in *:*) echo "пароль не должен содержать ':'"; exit 1 ;; esac
+    if [ "${#NEW_PASS}" -lt 12 ]; then
+      echo "пароль короче 12 символов: порт открыт всему интернету, задай длиннее"; exit 1
+    fi
+    read -r -s -p "Повтори пароль: " PASS2; echo
+    [ "$NEW_PASS" = "$PASS2" ] || { echo "пароли не совпали"; exit 1; }
+  fi
+  printf '%s:%s\n' "$NEW_LOGIN" "$NEW_PASS" > "$DATA/users.conf"
+  echo ">> создан $DATA/users.conf"
+  if [ ! -f "$DATA/session.d/$NEW_LOGIN.conf" ]; then
+    cat > "$DATA/session.d/$NEW_LOGIN.conf" <<'SEED'
 START_FF=yes
 START_TERMINAL=no
 START_PANEL=yes
 KB_LAYOUT="us,ru"
 KB_OPTION="grp:alt_shift_toggle"
-EOF
+SEED
+  fi
 fi
+chmod 600 "$DATA/users.conf"
+touch "$DATA/entrypoint.log"   # без файла jail не стартует
 
-# 5. nftables: своя таблица, chain input priority 100 policy drop
+# 5. nftables: только rate-limit новых соединений к RDP.
+#    Своя таблица, policy accept — чужие правила и SSH не затрагиваются.
 install -d /etc/nftables.d
-ELEMS=$(printf '%s, ' $ADMIN_IPS); ELEMS=${ELEMS%, }
 cat > /etc/nftables.d/rdp.nft <<EOF
 #!/usr/sbin/nft -f
+# лимит новых подключений: 20/мин с одного IP (burst 5). Менять здесь.
 table inet rdp-vps {}
 delete table inet rdp-vps
 
 table inet rdp-vps {
-  set rdp_admins {
-    type ipv4_addr
-    flags interval
-    elements = { $ELEMS }
-  }
-
   chain input {
-    type filter hook input priority 100; policy drop;
-    iif lo accept
-    ct state established,related accept
-    ct state invalid drop
-    meta l4proto icmp accept
-    meta l4proto ipv6-icmp accept
-    tcp dport $SSH_PORT accept
-    tcp dport $RDP_PORT ip saddr @rdp_admins accept
+    type filter hook input priority 50; policy accept;
+    tcp dport $RDP_PORT ct state new meter rdp_new { ip saddr limit rate over 20/minute burst 5 packets } drop
+    tcp dport $RDP_PORT ct state new meter rdp_new6 { ip6 saddr limit rate over 20/minute burst 5 packets } drop
   }
 }
 EOF
 nft -f /etc/nftables.d/rdp.nft
-if [ ! -f /etc/nftables.conf ]; then printf '#!/usr/sbin/nft -f\n' > /etc/nftables.conf; fi
-grep -q 'nftables.d' /etc/nftables.conf || echo 'include "/etc/nftables.d/*.nft"' >> /etc/nftables.conf
-systemctl enable nftables
+if [ -f /etc/nftables.conf ] && ! grep -q 'nftables.d' /etc/nftables.conf; then
+  echo 'include "/etc/nftables.d/*.nft"' >> /etc/nftables.conf
+fi
+if systemctl is-enabled nftables >/dev/null 2>&1; then
+  echo ">> nftables.service включён — rate-limit переживёт перезагрузку"
+else
+  echo "!! nftables.service не включён: rate-limit действует до перезагрузки."
+  echo "   Проверь свой /etc/nftables.conf (обычно начинается с flush ruleset) и включи сервис сам."
+fi
 
 # 6. fail2ban: AUTHFAIL из xrdp 0.10 (sesexec пишет в sesman.log -> entrypoint.log)
 cat > /etc/fail2ban/filter.d/xrdp.conf <<'EOF'
@@ -118,7 +142,7 @@ backend   = polling
 maxretry  = 5
 findtime  = 10m
 bantime   = 1h
-ignoreip  = 127.0.0.1/8 ::1 $ADMIN_IPS
+ignoreip  = 127.0.0.1/8 ::1
 banaction = nftables-multiport[blocktype=drop]
 EOF
 systemctl enable --now fail2ban
@@ -140,8 +164,25 @@ docker run -d --name rdp-desktop \
 sleep 8
 docker ps --filter name=rdp-desktop --format '{{.Names}}  {{.Status}}'
 docker logs --tail 5 rdp-desktop
-docker exec rdp-desktop sh -c '[ -S /var/run/xrdp/sesman.socket ] && echo "sesman socket OK"'
+docker exec rdp-desktop sh -c '[ -S /var/run/xrdp/sesman.socket ] && echo "sesman socket OK"' || true
 ss -lntp | grep ":$RDP_PORT" || true
+fail2ban-client status || true
 fail2ban-client status xrdp || true
-nft list table inet rdp-vps
-echo ">> RDP: <белый IP>:$RDP_PORT ; лог: $DATA/entrypoint.log"
+nft list table inet rdp-vps || true
+
+echo
+echo "=================== ИТОГО ==================="
+echo "RDP:     <белый IP>:$RDP_PORT   (host-network, TLS self-signed)"
+if [ -n "$NEW_LOGIN" ]; then
+  echo "Логин:   $NEW_LOGIN"
+  echo "Пароль:  $NEW_PASS"
+else
+  echo "Учётки:  $DATA/users.conf (без изменений)"
+fi
+echo "Данные:  $DATA"
+echo "Лог:     $DATA/entrypoint.log"
+echo "Rate:    /etc/nftables.d/rdp.nft — 20/minute burst 5, применить: nft -f <файл>"
+echo "Баны:    fail2ban-client status xrdp"
+echo "Разбан:  fail2ban-client set xrdp unbanip <IP>"
+echo "Ещё пользователи: строки login:password в $DATA/users.conf, затем docker restart rdp-desktop"
+echo "============================================="
