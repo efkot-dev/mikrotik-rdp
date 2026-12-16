@@ -36,6 +36,7 @@ mkdir -p /opt/rdp/profiles
 chmod 755 /opt/rdp          # mount-корень должен быть проходимым
 chmod 711 /opt/rdp/profiles # было 750: блокировал traversal владельцу профиля; 711 = проход без листинга имён
 
+mkdir -p /opt/rdp/wine
 CREATED=0
 while IFS=':' read -r login pass rest; do
   case "$login" in ''|\#*|*[!A-Za-z0-9_-]*) continue ;; esac
@@ -59,6 +60,12 @@ while IFS=':' read -r login pass rest; do
     rm -rf "/home/$login/.ffprof"
   fi
   ln -sfn "/opt/rdp/profiles/$login" "/home/$login/.ffprof"
+  
+  # wine: каталог префикса на mount; содержимое засеет сессия из tar
+  mkdir -p "/opt/rdp/wine/$login"
+  chown "$login:$login" "/opt/rdp/wine/$login"
+  chmod 700 "/opt/rdp/wine/$login"
+  
   CREATED=$((CREATED+1))
 done < "$USERS_CONF"
 
@@ -100,12 +107,24 @@ firefox-esr -profile "$H/.ffprof" "$@" &
 FFEOF
 chmod +x /usr/local/bin/myff
 
+cat > /usr/local/bin/mywb <<'WBEOF'
+#!/bin/sh
+WP="${WINEPREFIX:-/opt/rdp/wine/$(id -un)}"
+exec wine "$WP/drive_c/ProgramData/winbox.exe" "$@"
+WBEOF
+chmod +x /usr/local/bin/mywb
+
 cat > /etc/xdg/openbox/menu.xml <<'MENUEOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu xmlns="http://openbox.org/3.4/menu">
 <menu id="root-menu" label="Menu">
   <item label="Firefox"><action name="Execute"><command>myff</command></action></item>
   <item label="Terminal"><action name="Execute"><command>lxterminal</command></action></item>
+  <item label="MikroREMOTE"><action name="Execute"><command>wine /opt/rdp/Soft/MikroREMOTE/MikroREMOTE.exe</command></action></item>
+  <item label="Dude"><action name="Execute"><command>wine /opt/rdp/Soft/Dude/dude.exe</command></action></item>
+  <item label="Geany (Блокнот)"><action name="Execute"><command>geany</command></action></item>
+  <item label="WinBox"><action name="Execute"><command>mywb</command></action></item>
+  <item label="HeidiSQL"><action name="Execute"><command>wine /opt/rdp/Soft/HeidiSQL/heidisql.exe</command></action></item>
   <item label="Files"><action name="Execute"><command>pcmanfm</command></action></item>
   <item label="Midnight Commander"><action name="Execute"><command>lxterminal -e mc</command></action></item>
   <item label="Завершить сессию"><action name="Exit"/></item>
@@ -118,6 +137,15 @@ cat > /etc/xdg/mimeapps.list <<'MIMEEOF'
 x-scheme-handler/http=firefox-esr.desktop
 x-scheme-handler/https=firefox-esr.desktop
 inode/directory=pcmanfm.desktop
+text/plain=geany.desktop
+text/x-log=geany.desktop
+text/x-ini=geany.desktop
+application/x-ini=geany.desktop
+text/x-conf=geany.desktop
+application/x-conf=geany.desktop
+text/x-config=geany.desktop
+application/x-config=geany.desktop
+application/x-desktop=geany.desktop
 application/zip=xarchiver.desktop
 application/x-7z-compressed=xarchiver.desktop
 application/x-rar=xarchiver.desktop
@@ -126,11 +154,28 @@ application/x-tar=xarchiver.desktop
 application/gzip=xarchiver.desktop
 application/x-bzip2=xarchiver.desktop
 application/x-xz=xarchiver.desktop
+
+[Added Associations]
+application/octet-stream=geany.desktop;
+text/plain=geany.desktop;
+text/x-log=geany.desktop;
+text/x-ini=geany.desktop;
+application/x-ini=geany.desktop;
+application/zip=xarchiver.desktop;
+application/x-7z-compressed=xarchiver.desktop;
 MIMEEOF
 
 cat > /etc/xrdp/startwm.sh <<'WMEOF'
 #!/bin/sh
 U=$(id -un)
+export WINEPREFIX="/opt/rdp/wine/$U"
+
+# засев префикса из tar (в архиве верхний уровень .wine/ — срезаем его)
+if [ ! -f "$WINEPREFIX/system.reg" ] && [ -f /opt/rdp/wine-dotnet472.tar.gz ]; then
+  echo "seeding wine prefix for $U from tar..."
+  tar -xzf /opt/rdp/wine-dotnet472.tar.gz -C "$WINEPREFIX" --strip-components=1
+fi
+
 export XDG_RUNTIME_DIR=/tmp/runtime-$U
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 eval $(dbus-launch --sh-syntax)
