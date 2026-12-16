@@ -3,8 +3,10 @@ set -e
 USERS_CONF=/opt/rdp/users.conf
 VERSION_FILE=/etc/rdp-version
 
-if [ -f "$VERSION_FILE" ]; then echo "rdp-desktop version: $(cat "$VERSION_FILE")"; else echo "rdp-desktop version: unknown"; fi
-if [ ! -f "$USERS_CONF" ]; then echo "FATAL: $USERS_CONF not found - check mountlists" >&2; exit 1; fi
+VER=unknown
+if [ -f "$VERSION_FILE" ]; then VER=$(cat "$VERSION_FILE"); fi
+echo "rdp-desktop version: $VER"
+if [ ! -f "$USERS_CONF" ]; then echo "FATAL: $USERS_CONF not found - check mount/volume" >&2; exit 1; fi
 
 # лог в файл на mount, ротация при старте, stdout тихий
 LOGD=/opt/rdp
@@ -14,27 +16,14 @@ if [ -f "$EP_LOG" ]; then
   tail -n 5000 "$EP_LOG" > "$EP_LOG.tmp" 2>/dev/null && mv "$EP_LOG.tmp" "$EP_LOG"
 fi
 exec >>"$EP_LOG" 2>&1
-
-USERS_CONF=/opt/rdp/users.conf
-VERSION_FILE=/etc/rdp-version
-
-if [ -f "$VERSION_FILE" ]; then
-  echo "rdp-desktop version: $(cat "$VERSION_FILE")"
-else
-  echo "rdp-desktop version: unknown"
-fi
-
-if [ ! -f "$USERS_CONF" ]; then
-  echo "FATAL: $USERS_CONF not found - check mountlists" >&2
-  exit 1
-fi
+echo "=== start $(date '+%F %T') version $VER ==="
 
 sed -i '1s/^\xEF\xBB\xBF//; s/\r$//' "$USERS_CONF"
 chmod 600 "$USERS_CONF"
 
 mkdir -p /opt/rdp/profiles
 chmod 755 /opt/rdp          # mount-корень должен быть проходимым
-chmod 711 /opt/rdp/profiles # было 750: блокировал traversal владельцу профиля; 711 = проход без листинга имён
+chmod 711 /opt/rdp/profiles # 711 = проход без листинга имён
 
 mkdir -p /opt/rdp/wine
 CREATED=0
@@ -60,12 +49,12 @@ while IFS=':' read -r login pass rest; do
     rm -rf "/home/$login/.ffprof"
   fi
   ln -sfn "/opt/rdp/profiles/$login" "/home/$login/.ffprof"
-  
+
   # wine: каталог префикса на mount; содержимое засеет сессия из tar
   mkdir -p "/opt/rdp/wine/$login"
   chown "$login:$login" "/opt/rdp/wine/$login"
   chmod 700 "/opt/rdp/wine/$login"
-  
+
   CREATED=$((CREATED+1))
 done < "$USERS_CONF"
 
@@ -81,7 +70,13 @@ rm -f /tmp/.X11-unix/X*
 pkill -9 xrdp-sesman 2>/dev/null || true
 pkill -9 xrdp 2>/dev/null || true
 
-# xrdp.ini: оптимизация + TLS + отключение проброса дисков
+# порт: ТОЛЬКО секция [Globals]; port=-1 в [Xorg]/[Xvnc] трогать нельзя
+RDP_PORT="${RDP_PORT:-3389}"
+case "$RDP_PORT" in ''|*[!0-9]*) echo "WARN: bad RDP_PORT, fallback 3389"; RDP_PORT=3389 ;; esac
+sed -i "/^\[Globals\]/,/^\[/ s/^port=.*/port=$RDP_PORT/" /etc/xrdp/xrdp.ini
+echo "xrdp listen port: $RDP_PORT"
+
+# xrdp.ini: оптимизация + TLS
 sed -i 's/^max_bpp=.*/max_bpp=16/' /etc/xrdp/xrdp.ini
 grep -q '^tcp_nodelay' /etc/xrdp/xrdp.ini || echo 'tcp_nodelay=true' >> /etc/xrdp/xrdp.ini
 
@@ -92,7 +87,19 @@ sed -i 's/^security_layer=.*/security_layer=tls/' /etc/xrdp/xrdp.ini
 sed -i 's/^certificate=.*/certificate=\/etc\/xrdp\/cert.pem/' /etc/xrdp/xrdp.ini
 sed -i 's/^key_file=.*/key_file=\/etc\/xrdp\/key.pem/' /etc/xrdp/xrdp.ini
 grep -q '^ssl_protocols' /etc/xrdp/xrdp.ini || echo 'ssl_protocols=TLSv1.2,TLSv1.3' >> /etc/xrdp/xrdp.ini
-sed -i 's/^AllowChannels=.*/AllowChannels=rdpsnd,cliprdr/' /etc/xrdp/xrdp.ini
+
+# каналы: в 0.10 управляет секция [Channels], ключа AllowChannels нет.
+# drdynvc оставляем true — иначе ломается dynamic resize/GFX.
+sed -i \
+  -e '/^\[Channels\]/,/^\[/ s/^rdpdr=.*/rdpdr=false/' \
+  -e '/^\[Channels\]/,/^\[/ s/^rail=.*/rail=false/' \
+  -e '/^\[Channels\]/,/^\[/ s/^xrdpvr=.*/xrdpvr=false/' \
+  -e '/^\[Channels\]/,/^\[/ s/^rdpsnd=.*/rdpsnd=true/' \
+  -e '/^\[Channels\]/,/^\[/ s/^cliprdr=.*/cliprdr=true/' \
+  /etc/xrdp/xrdp.ini
+
+# AUTHFAIL для fail2ban пишется на INFO — не даём понизить уровень
+sed -i '/^\[Logging\]/,/^\[/ s/^LogLevel=.*/LogLevel=INFO/' /etc/xrdp/sesman.ini
 
 cat > /usr/local/bin/myff <<'FFEOF'
 #!/bin/sh
