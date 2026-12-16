@@ -95,20 +95,20 @@ fi
 chmod 600 "$DATA/users.conf"
 touch "$DATA/entrypoint.log"   # без файла jail не стартует
 
-# 5. nftables: только rate-limit новых соединений к RDP.
+# 5. nftables: rate-limit новых соединений к RDP.
 #    Своя таблица, policy accept — чужие правила и SSH не затрагиваются.
 install -d /etc/nftables.d
 cat > /etc/nftables.d/rdp.nft <<EOF
 #!/usr/sbin/nft -f
-# лимит новых подключений: 20/мин с одного IP (burst 5). Менять здесь.
+# лимит новых подключений: 60/мин с одного IP (burst 20). Менять здесь.
 table inet rdp-vps {}
 delete table inet rdp-vps
 
 table inet rdp-vps {
   chain input {
     type filter hook input priority 50; policy accept;
-    tcp dport $RDP_PORT ct state new meter rdp_new { ip saddr limit rate over 20/minute burst 5 packets } drop
-    tcp dport $RDP_PORT ct state new meter rdp_new6 { ip6 saddr limit rate over 20/minute burst 5 packets } drop
+    tcp dport $RDP_PORT ct state new meter rdp_new { ip saddr limit rate over 60/minute burst 20 packets } counter drop
+    tcp dport $RDP_PORT ct state new meter rdp_new6 { ip6 saddr limit rate over 60/minute burst 20 packets } counter drop
   }
 }
 EOF
@@ -123,13 +123,19 @@ else
   echo "   Проверь свой /etc/nftables.conf (обычно начинается с flush ruleset) и включи сервис сам."
 fi
 
-# 6. fail2ban: AUTHFAIL из xrdp 0.10 (sesexec пишет в sesman.log -> entrypoint.log)
+# 5.5. TZ хоста = TZ контейнера (иначе даты в логах уедут для fail2ban)
+if command -v timedatectl >/dev/null 2>&1; then
+  timedatectl set-timezone "$TZ_VALUE" || true
+  echo ">> TZ хоста: $(cat /etc/timezone 2>/dev/null || readlink /etc/localtime 2>/dev/null)"
+fi
+
+# 6. fail2ban: AUTHFAIL из xrdp 0.10 (пишется в xrdp-sesman.log -> entrypoint.log)
 cat > /etc/fail2ban/filter.d/xrdp.conf <<'EOF'
 [Definition]
-# xrdp >= 0.10: [INFO ] AUTHFAIL: user=<login> ip=<ip> time=<ms>
+# xrdp >= 0.10: [2026-12-16T21:12:46.753+0300] [INFO ] AUTHFAIL: user=<login> ip=<ip> time=<ms>
 failregex = ^.*AUTHFAIL: user=\S* ip=(?:::ffff:)?<HOST>(?::\d+)? time=\d+
 ignoreregex = AUTHFAIL: user=\S* ip=unknown
-datepattern = ^\[%%Y%%m%%d-%%H:%%M:%%S\]
+datepattern = ^\[%%Y-%%m-%%dT%%H:%%M:%%S
 EOF
 cat > /etc/fail2ban/jail.d/xrdp.local <<EOF
 [xrdp]
@@ -181,7 +187,7 @@ else
 fi
 echo "Данные:  $DATA"
 echo "Лог:     $DATA/entrypoint.log"
-echo "Rate:    /etc/nftables.d/rdp.nft — 20/minute burst 5, применить: nft -f <файл>"
+echo "Rate:    /etc/nftables.d/rdp.nft — 60/minute burst 20, применить: nft -f <файл>"
 echo "Баны:    fail2ban-client status xrdp"
 echo "Разбан:  fail2ban-client set xrdp unbanip <IP>"
 echo "Ещё пользователи: строки login:password в $DATA/users.conf, затем docker restart rdp-desktop"
