@@ -185,8 +185,9 @@ fi
 
 export XDG_RUNTIME_DIR=/tmp/runtime-$U
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-eval $(dbus-launch --sh-syntax)
-export DBUS_SESSION_BUS_ADDRESS
+rm -f "$XDG_RUNTIME_DIR/bus"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork >/dev/null 2>&1 &
 export MOZ_DISABLE_CONTENT_SANDBOX=1
 export BROWSER=myff
 
@@ -251,6 +252,6 @@ if [ ! -S /var/run/xrdp/sesman.socket ]; then
   exit 1
 fi
 
-tail -n 0 -F /var/log/xrdp.log /var/log/sesman.log 2>/dev/null &
+tail -n 0 -F /var/log/xrdp.log /var/log/xrdp-sesman.log /var/log/sesman.log 2>/dev/null &
 
 exec /usr/sbin/xrdp --nodaemon
