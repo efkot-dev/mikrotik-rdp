@@ -172,22 +172,77 @@ application/zip=xarchiver.desktop;
 application/x-7z-compressed=xarchiver.desktop;
 MIMEEOF
 
+
+cat > /opt/rdp/wine-seed.sh <<'RDP_SEED_EOF'
+#!/bin/sh
+# засев wine-префикса: дефолт wineboot --init + дельта .NET 4.7.2
+# маркер успеха: $WINEPREFIX/.rdp-dotnet472
+
+wine_seed() {
+  U="$(id -un)"
+  WINEPREFIX="/opt/rdp/wine/$U"
+  export WINEPREFIX
+
+  MARK="$WINEPREFIX/.rdp-dotnet472"
+  FAIL="$WINEPREFIX/.rdp-dotnet472.fail"
+  DIFF="/opt/rdp/wine-dotnet472-diff.tar.gz"
+  LOG="$WINEPREFIX/wine-seed-$U.log"
+
+  [ -f "$MARK" ] && return 0
+  rm -f "$FAIL"
+
+  (
+    echo "$(date '+%F %T') seed start user=$U"
+
+    wineserver -k >/dev/null 2>&1 || true
+    timeout 60 wineserver -w >/dev/null 2>&1 || true
+
+    if [ -f "$DIFF" ]; then
+      echo "$(date '+%F %T') wineboot --init"
+      env WINEDEBUG=-all \
+          WINEDLLOVERRIDES="mscoree=d,mshtml=d,winemenubuilder.exe=d" \
+          wineboot --init || exit 1
+
+      echo "$(date '+%F %T') wineserver -w"
+      timeout 300 wineserver -w || exit 1
+
+      [ -f "$WINEPREFIX/system.reg" ] || exit 1
+
+      echo "$(date '+%F %T') unpack diff"
+      tar -xzf "$DIFF" -C "$WINEPREFIX" || exit 1
+
+    else
+      echo "$(date '+%F %T') no seed archive"
+      exit 1
+    fi
+
+    touch "$MARK" || exit 1
+    echo "$(date '+%F %T') seed ok"
+  ) >>"$LOG" 2>&1
+
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    touch "$FAIL" 2>/dev/null || true
+    echo "$(date '+%F %T') seed failed rc=$rc" >>"$LOG" 2>&1 || true
+    return "$rc"
+  fi
+  return 0
+}
+RDP_SEED_EOF
+chmod 755 /opt/rdp/wine-seed.sh
+
+
 cat > /etc/xrdp/startwm.sh <<'WMEOF'
 #!/bin/sh
 U=$(id -un)
+. /opt/rdp/wine-seed.sh
+wine_seed
 export WINEPREFIX="/opt/rdp/wine/$U"
-
-# засев префикса из tar (в архиве верхний уровень .wine/ — срезаем его)
-if [ ! -f "$WINEPREFIX/system.reg" ] && [ -f /opt/rdp/wine-dotnet472.tar.gz ]; then
-  echo "seeding wine prefix for $U from tar..."
-  tar -xzf /opt/rdp/wine-dotnet472.tar.gz -C "$WINEPREFIX" --strip-components=1
-fi
 
 export XDG_RUNTIME_DIR=/tmp/runtime-$U
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-rm -f "$XDG_RUNTIME_DIR/bus"
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork >/dev/null 2>&1 &
+eval $(dbus-launch --sh-syntax)
+export DBUS_SESSION_BUS_ADDRESS
 export MOZ_DISABLE_CONTENT_SANDBOX=1
 export BROWSER=myff
 
@@ -252,6 +307,6 @@ if [ ! -S /var/run/xrdp/sesman.socket ]; then
   exit 1
 fi
 
-tail -n 0 -F /var/log/xrdp.log /var/log/xrdp-sesman.log /var/log/sesman.log 2>/dev/null &
+tail -n 0 -F /var/log/xrdp.log /var/log/sesman.log 2>/dev/null &
 
 exec /usr/sbin/xrdp --nodaemon
