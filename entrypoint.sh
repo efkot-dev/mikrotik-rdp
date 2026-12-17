@@ -241,8 +241,9 @@ export WINEPREFIX="/opt/rdp/wine/$U"
 
 export XDG_RUNTIME_DIR=/tmp/runtime-$U
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-eval $(dbus-launch --sh-syntax)
-export DBUS_SESSION_BUS_ADDRESS
+rm -f "$XDG_RUNTIME_DIR/bus"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork >/dev/null 2>&1 &
 export MOZ_DISABLE_CONTENT_SANDBOX=1
 export BROWSER=myff
 
