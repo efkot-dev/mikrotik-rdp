@@ -21,7 +21,7 @@ if [ -d "$DATA" ]; then
   echo ">> $DATA удалён"
 fi
 
-# 3. firewall (rate-limit)
+# 3. firewall (rate-limit rdp+novnc — одна таблица)
 if [ -f /etc/nftables.d/rdp.nft ]; then
   nft delete table inet rdp-vps >/dev/null 2>&1 || true
   rm -f /etc/nftables.d/rdp.nft
@@ -33,15 +33,16 @@ fi
 systemctl is-active --quiet nftables && nft -f /etc/nftables.conf 2>/dev/null || true
 echo ">> rate-limit и include убраны"
 
-# 4. fail2ban jail
+# 4. fail2ban jail/filter (xrdp + novnc)
 CHANGED=0
-for f in /etc/fail2ban/filter.d/xrdp.conf /etc/fail2ban/jail.d/xrdp.local; do
+for f in /etc/fail2ban/filter.d/xrdp.conf /etc/fail2ban/jail.d/xrdp.local \
+         /etc/fail2ban/filter.d/novnc.conf /etc/fail2ban/jail.d/novnc.local; do
   if [ -f "$f" ]; then rm -f "$f"; CHANGED=1; fi
 done
 if [ "$CHANGED" = 1 ] && systemctl is-active --quiet fail2ban; then
   fail2ban-client reload >/dev/null 2>&1 || systemctl reload fail2ban >/dev/null 2>&1 || true
 fi
-echo ">> filter/jail xrdp убраны"
+echo ">> filter/jail xrdp и novnc убраны"
 
 # 5. финал
 echo
