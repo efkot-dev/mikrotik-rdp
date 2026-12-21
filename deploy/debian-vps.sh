@@ -1,6 +1,7 @@
 #!/bin/bash
 # mikrotik-rdp на Debian 13 VPS: host-network, nftables + fail2ban, данные в /srv/rdp
-# запуск из консоли VPS под root (НЕ через "curl ... | bash" — нужен терминал):
+# RDP + noVNC (веб-доступ по токену). Запуск из консоли VPS под root
+# (НЕ через "curl ... | bash" — нужен терминал):
 #   curl -fsSLO https://raw.githubusercontent.com/efkot-dev/mikrotik-rdp/main/deploy/debian-vps.sh
 #   bash debian-vps.sh
 set -euo pipefail
@@ -8,12 +9,17 @@ set -euo pipefail
 IMAGE="${IMAGE:-ghcr.io/efkot-dev/mikrotik-rdp:latest}"
 DATA="${DATA:-/srv/rdp}"
 RDP_PORT="${RDP_PORT:-33489}"
+NOVNC_PORT="${NOVNC_PORT:-6080}"
 TZ_VALUE="${TZ:-Europe/Moscow}"
 SWAP_SIZE="${SWAP_SIZE:-2G}"
+# внешний адрес для ссылки noVNC; по умолчанию — исходящий IP машины (на VPS обычно публичный)
+WEB_HOST="${WEB_HOST:-$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)}"
 
 [ "$(id -u)" = 0 ] || { echo "нужен root"; exit 1; }
 [ "$(uname -m)" = x86_64 ] || { echo "образ только linux/amd64"; exit 1; }
-echo ">> rdp=$RDP_PORT data=$DATA image=$IMAGE"
+case "$NOVNC_PORT" in ''|*[!0-9]*) echo "NOVNC_PORT должен быть числом"; exit 1 ;; esac
+[ "$NOVNC_PORT" != "$RDP_PORT" ] || { echo "NOVNC_PORT не должен совпадать с RDP_PORT"; exit 1; }
+echo ">> rdp=$RDP_PORT novnc=$NOVNC_PORT data=$DATA image=$IMAGE"
 
 # 1. пакеты (docker-cli тянется рекомендацией docker.io — не урезать!)
 export DEBIAN_FRONTEND=noninteractive
@@ -46,7 +52,10 @@ echo 'vm.swappiness=10' > /etc/sysctl.d/99-rdp.conf
 sysctl -q -w vm.swappiness=10
 
 # 4. данные и один пользователь (остальных владелец добавляет руками по README)
-install -d -m 755 "$DATA" "$DATA/Soft" "$DATA/session.d"
+#    формат строки: login:password[:token][:FLAG=val FLAG=val ...]
+#    токен сгенерит entrypoint при первом старте и допишет в строку;
+#    session.d больше не используется — все флаги в строке users.conf
+install -d -m 755 "$DATA" "$DATA/Soft"
 NEW_LOGIN=""; NEW_PASS=""
 if [ -f "$DATA/users.conf" ]; then
   echo ">> $DATA/users.conf уже есть — не трогаем. Правь вручную, затем: docker restart rdp-desktop"
@@ -80,22 +89,17 @@ else
     read -r -s -p "Повтори пароль: " PASS2; echo
     [ "$NEW_PASS" = "$PASS2" ] || { echo "пароли не совпали"; exit 1; }
   fi
-  printf '%s:%s\n' "$NEW_LOGIN" "$NEW_PASS" > "$DATA/users.conf"
+  # лёгкая сессия для 2G RAM + автостарт без RDP-входа; Firefox — вручную из меню
+  printf '%s:%s::START_FF=no START_TERMINAL=no WEB_AUTOSTART=yes\n' "$NEW_LOGIN" "$NEW_PASS" > "$DATA/users.conf"
   echo ">> создан $DATA/users.conf"
-  if [ ! -f "$DATA/session.d/$NEW_LOGIN.conf" ]; then
-    cat > "$DATA/session.d/$NEW_LOGIN.conf" <<'SEED'
-START_FF=yes
-START_TERMINAL=no
-START_PANEL=yes
-KB_LAYOUT="us,ru"
-KB_OPTION="grp:alt_shift_toggle"
-SEED
-  fi
 fi
 chmod 600 "$DATA/users.conf"
 touch "$DATA/entrypoint.log"   # без файла jail не стартует
+if [ -d "$DATA/session.d" ]; then
+  echo ">> NOTE: $DATA/session.d больше не читается — перенеси флаги в строки users.conf"
+fi
 
-# 5. nftables: rate-limit новых соединений к RDP.
+# 5. nftables: rate-limit новых соединений к RDP и noVNC.
 #    Своя таблица, policy accept — чужие правила и SSH не затрагиваются.
 install -d /etc/nftables.d
 cat > /etc/nftables.d/rdp.nft <<EOF
@@ -109,6 +113,8 @@ table inet rdp-vps {
     type filter hook input priority 50; policy accept;
     tcp dport $RDP_PORT ct state new meter rdp_new { ip saddr limit rate over 60/minute burst 20 packets } counter drop
     tcp dport $RDP_PORT ct state new meter rdp_new6 { ip6 saddr limit rate over 60/minute burst 20 packets } counter drop
+    tcp dport $NOVNC_PORT ct state new meter novnc_new { ip saddr limit rate over 60/minute burst 20 packets } counter drop
+    tcp dport $NOVNC_PORT ct state new meter novnc_new6 { ip6 saddr limit rate over 60/minute burst 20 packets } counter drop
   }
 }
 EOF
@@ -151,6 +157,30 @@ bantime   = 1h
 ignoreip  = 127.0.0.1/8 ::1
 banaction = nftables-multiport[blocktype=drop]
 EOF
+
+# 6.1. noVNC: неверный/отсутствующий токен. websockify пишет строки вида
+#      <ip> - - [21/Dec/2026 12:00:00] Token '<tok>' not found
+#      после первой попытки с неверным токеном проверь: fail2ban-regex <лог> <фильтр>
+cat > /etc/fail2ban/filter.d/novnc.conf <<'EOF'
+[Definition]
+failregex = ^<HOST> - - \[.*\] Token '.*' not found.*$
+            ^<HOST> - - \[.*\] Token not present.*$
+ignoreregex =
+EOF
+cat > /etc/fail2ban/jail.d/novnc.local <<EOF
+[novnc]
+enabled   = true
+port      = $NOVNC_PORT
+protocol  = tcp
+filter    = novnc
+logpath   = $DATA/entrypoint.log
+backend   = polling
+maxretry  = 5
+findtime  = 10m
+bantime   = 1h
+ignoreip  = 127.0.0.1/8 ::1
+banaction = nftables-multiport[blocktype=drop]
+EOF
 systemctl enable --now fail2ban
 systemctl restart fail2ban
 
@@ -163,6 +193,8 @@ docker run -d --name rdp-desktop \
   --shm-size=512m \
   -e TZ="$TZ_VALUE" \
   -e RDP_PORT="$RDP_PORT" \
+  -e NOVNC_PORT="$NOVNC_PORT" \
+  -e WEB_HOST="$WEB_HOST" \
   -v "$DATA":/opt/rdp \
   "$IMAGE"
 
@@ -172,13 +204,18 @@ docker ps --filter name=rdp-desktop --format '{{.Names}}  {{.Status}}'
 docker logs --tail 5 rdp-desktop
 docker exec rdp-desktop sh -c '[ -S /var/run/xrdp/sesman.socket ] && echo "sesman socket OK"' || true
 ss -lntp | grep ":$RDP_PORT" || true
+ss -lntp | grep ":$NOVNC_PORT" || true
 fail2ban-client status || true
 fail2ban-client status xrdp || true
+fail2ban-client status novnc || true
 nft list table inet rdp-vps || true
 
 echo
 echo "=================== ИТОГО ==================="
 echo "RDP:     <белый IP>:$RDP_PORT   (host-network, TLS self-signed)"
+echo "Web:     https://${WEB_HOST:-<белый IP>}:$NOVNC_PORT/vnc.html?path=websockify?token=<токен>"
+echo "Токен:   grep '^WEB ' $DATA/entrypoint.log   (или 3-е поле строки в users.conf)"
+echo "Браузер: Scaling Mode = Local Scaling — впишет картинку в окно без полос"
 if [ -n "$NEW_LOGIN" ]; then
   echo "Логин:   $NEW_LOGIN"
   echo "Пароль:  $NEW_PASS"
@@ -187,8 +224,11 @@ else
 fi
 echo "Данные:  $DATA"
 echo "Лог:     $DATA/entrypoint.log"
-echo "Rate:    /etc/nftables.d/rdp.nft — 60/minute burst 20, применить: nft -f <файл>"
-echo "Баны:    fail2ban-client status xrdp"
-echo "Разбан:  fail2ban-client set xrdp unbanip <IP>"
-echo "Ещё пользователи: строки login:password в $DATA/users.conf, затем docker restart rdp-desktop"
+echo "Rate:    /etc/nftables.d/rdp.nft — 60/minute burst 20 (rdp+novnc), применить: nft -f <файл>"
+echo "Баны:    fail2ban-client status xrdp / novnc"
+echo "Разбан:  fail2ban-client set <xrdp|novnc> unbanip <IP>"
+echo "Формат:  login:password[:token][:FLAG=val ...]"
+echo "  флаги: START_FF START_TERMINAL START_PANEL WEB_AUTOSTART WINE_SEED (yes/no),"
+echo "         KB_LAYOUT KB_OPTION WEB_GEOMETRY (WxH)"
+echo "Ещё пользователи: строки в $DATA/users.conf, затем docker restart rdp-desktop"
 echo "============================================="
