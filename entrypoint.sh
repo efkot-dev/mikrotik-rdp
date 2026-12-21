@@ -427,11 +427,20 @@ setxkbmap -layout "$KB_LAYOUT" -option "$KB_OPTION"
 # размера при RDP-реконнекте.
 if [ -f "/etc/rdp-conf/$U.port" ]; then
   VPORT=$(cat "/etc/rdp-conf/$U.port")
+  # убить свой устаревший x11vnc: прошлая сессия могла умереть, оставив порт занятым
+  PIDF="$XDG_RUNTIME_DIR/x11vnc.pid"
+  if [ -f "$PIDF" ]; then kill -9 "$(cat "$PIDF")" 2>/dev/null || true; fi
+  pkill -9 -u "$(id -u)" -x x11vnc 2>/dev/null || true
+  i=0
+  while netstat -ltn 2>/dev/null | grep -q ":$VPORT " && [ "$i" -lt 20 ]; do
+    sleep 0.1; i=$((i+1))
+  done
   if netstat -ltn 2>/dev/null | grep -q ":$VPORT "; then
-    echo "x11vnc: port $VPORT busy, web mirror skipped" >&2
+    echo "x11vnc: port $VPORT still busy, web mirror skipped" >&2
   else
-    x11vnc -display "$DISPLAY" -localhost -nopw -rfbport "$VPORT" \
+    x11vnc -display "$DISPLAY" -localhost -noipv6 -nopw -rfbport "$VPORT" \
       -forever -shared -noxdamage -xkb -xrandr &
+    echo $! > "$PIDF"
   fi
 fi
 
