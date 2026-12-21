@@ -19,7 +19,8 @@ RUN apk add --no-cache \
     wine@edge-community \
     geany dos2unix \
     winetricks@edge-testing \
-    freerdp cabextract wget
+    freerdp cabextract wget \
+    x11vnc novnc websockify
 
 RUN echo "allowed_users=anybody" > /etc/X11/Xwrapper.config
 
@@ -27,7 +28,7 @@ COPY VERSION /etc/rdp-version
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-EXPOSE 3389
+EXPOSE 3389 6080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD [ -S /var/run/xrdp/sesman.socket ]
