@@ -9,7 +9,7 @@ echo "rdp-desktop version: $VER"
 if [ ! -f "$USERS_CONF" ]; then echo "FATAL: $USERS_CONF not found - check mount/volume" >&2; exit 1; fi
 
 # лог в файл на mount, ротация при старте, stdout тихий
-# 600: в логе web-токены, чужим юзерам контейнера читать нельзя
+# 600: в логе веб-токены, юзерам контейнера читать нельзя
 LOGD=/opt/rdp
 EP_LOG="$LOGD/entrypoint.log"
 mkdir -p "$LOGD" 2>/dev/null || true
@@ -20,7 +20,7 @@ touch "$EP_LOG"
 chmod 600 "$EP_LOG"
 exec >>"$EP_LOG" 2>&1
 
-# TZ файлом: env может не дойти до сессии xrdp, а /etc/localtime видят все
+# TZ файлом: переменная окружения может не дойти до сессии, /etc/localtime видят все
 TZ="${TZ:-UTC}"
 if [ -f "/usr/share/zoneinfo/$TZ" ]; then
   rm -f /etc/localtime
@@ -29,7 +29,7 @@ if [ -f "/usr/share/zoneinfo/$TZ" ]; then
 fi
 echo "=== start $(date '+%F %T %Z') version $VER ==="
 
-# порты и web-доступ
+# ---- порты и веб-доступ ----
 RDP_PORT="${RDP_PORT:-3389}"
 case "$RDP_PORT" in ''|*[!0-9]*) echo "WARN: bad RDP_PORT, fallback 3389"; RDP_PORT=3389 ;; esac
 NOVNC_PORT="${NOVNC_PORT:-6080}"
@@ -44,89 +44,121 @@ fi
 sed -i '1s/^\xEF\xBB\xBF//; s/\r$//' "$USERS_CONF"
 chmod 600 "$USERS_CONF"
 
-mkdir -p /opt/rdp/profiles /opt/rdp/wine /opt/rdp/logs
+mkdir -p /opt/rdp/profiles /opt/rdp/wine
 chmod 755 /opt/rdp          # mount-корень должен быть проходимым
-chmod 711 /opt/rdp/profiles # 711 = проход без листинга имён
+chmod 711 /opt/rdp/profiles # проход без листинга имён
 
-# web: токен->порт статические, привязка к юзеру по индексу строки (не к дисплею!)
-# x11vnc слушает 127.0.0.1:5900+IDX, websockify маршрутизирует по токену
+# ---- разбор строки: логин/пароль/токен/флаги ----
+# флаги — остаток строки после третьего двоеточия (внутри значений двоеточия допустимы)
+parse_user_line() {
+  g_login=""; g_pass=""; g_token=""; g_flags=""
+  pline="$1"
+  g_login=${pline%%:*}
+  pret=${pline#*:}
+  g_pass=${pret%%:*}
+  pret2=${pret#*:}
+  if [ "$pret2" != "$pret" ]; then
+    g_token=${pret2%%:*}
+    pret3=${pret2#*:}
+    if [ "$pret3" != "$pret2" ]; then g_flags="$pret3"; fi
+  fi
+  parse_flags "$g_flags"
+}
+
+# белый список флагов; неизвестные/битые — в WARN и мимо
+parse_flags() {
+  f_START_FF=""; f_START_TERMINAL=""; f_START_PANEL=""; f_WEB_AUTOSTART=""; f_WINE_SEED=""
+  f_KB_LAYOUT=""; f_KB_OPTION=""; f_WEB_GEOMETRY=""
+  for kv in $1; do
+    k=${kv%%=*}
+    v=${kv#*=}
+    case "$k" in
+      START_FF|START_TERMINAL|START_PANEL|WEB_AUTOSTART|WINE_SEED)
+        case "$v" in yes|no) eval "f_$k=\$v" ;; *) echo "WARN: bad $k=$v (need yes/no)" ;; esac ;;
+      KB_LAYOUT)
+        case "$v" in *[!a-zA-Z0-9,_-]*) echo "WARN: bad KB_LAYOUT=$v" ;; *) f_KB_LAYOUT="$v" ;; esac ;;
+      KB_OPTION)
+        case "$v" in *[!a-zA-Z0-9:_,-]*) echo "WARN: bad KB_OPTION=$v" ;; *) f_KB_OPTION="$v" ;; esac ;;
+      WEB_GEOMETRY)
+        case "$v" in [0-9]*x[0-9]*) f_WEB_GEOMETRY="$v" ;; *) echo "WARN: bad WEB_GEOMETRY=$v" ;; esac ;;
+      *) echo "WARN: unknown flag $k" ;;
+    esac
+  done
+}
+
 TOKFILE=/etc/websockify/tokens
+mkdir -p /etc/rdp-conf
+chmod 755 /etc/rdp-conf
 if [ "$WEB_ENABLE" = yes ]; then
-  mkdir -p /etc/rdp-web /etc/websockify
-  chmod 755 /etc/rdp-web
+  mkdir -p /etc/websockify
   chmod 700 /etc/websockify
-  : > "$TOKFILE"
-  chmod 600 "$TOKFILE"
-  rm -f /etc/rdp-web/*.port
+  : > "$TOKFILE"; chmod 600 "$TOKFILE"
 fi
 
 CREATED=0
 IDX=0
 NEWCONF="$USERS_CONF.new"
-: > "$NEWCONF"
-chmod 600 "$NEWCONF"
+: > "$NEWCONF"; chmod 600 "$NEWCONF"
 while IFS= read -r line || [ -n "$line" ]; do
-  login=${line%%:*}
-  case "$login" in ''|\#*|*[!A-Za-z0-9_-]*) printf '%s\n' "$line" >> "$NEWCONF"; continue ;; esac
-  rest=${line#*:}
-  pass=${rest%%:*}
-  if [ -z "$pass" ]; then
-    echo "WARN: empty pass for $login" >&2
+  parse_user_line "$line"
+  case "$g_login" in ''|\#*|*[!A-Za-z0-9_-]*) printf '%s\n' "$line" >> "$NEWCONF"; continue ;; esac
+  if [ -z "$g_pass" ]; then
+    echo "WARN: empty pass for $g_login" >&2
     printf '%s\n' "$line" >> "$NEWCONF"
     continue
   fi
-  token=${rest#*:}
-  [ "$token" = "$rest" ] && token=""
-  token=${token%%:*}
 
   if [ "$WEB_ENABLE" = yes ]; then
-    case "$token" in
-      *[!A-Za-z0-9_-]*) echo "WARN: bad token for $login, regenerated"; token="" ;;
+    tok="$g_token"
+    case "$tok" in
+      *[!A-Za-z0-9_-]*) echo "WARN: bad token for $g_login, regenerated"; tok="" ;;
     esac
-    if [ -n "$token" ] && [ "${#token}" -lt 16 ]; then
-      echo "WARN: short token for $login, regenerated"; token=""
-    fi
-    if [ -n "$token" ] && grep -q "^$token:" "$TOKFILE"; then
-      echo "WARN: duplicate token for $login, regenerated"; token=""
-    fi
-    [ -n "$token" ] || token=$(openssl rand -hex 24)
+    if [ -n "$tok" ] && [ "${#tok}" -lt 16 ]; then echo "WARN: short token for $g_login, regenerated"; tok=""; fi
+    if [ -n "$tok" ] && grep -q "^$tok:" "$TOKFILE"; then echo "WARN: duplicate token for $g_login, regenerated"; tok=""; fi
+    [ -n "$tok" ] || tok=$(openssl rand -hex 24)
     VPORT=$((5900+IDX))
-    # формат TokenFile: "token: host:port" (пробел после двоеточия обязателен)
-    printf '%s: 127.0.0.1:%s\n' "$token" "$VPORT" >> "$TOKFILE"
-    printf '%s\n' "$VPORT" > "/etc/rdp-web/$login.port"
-    printf '%s:%s:%s\n' "$login" "$pass" "$token" >> "$NEWCONF"
+    printf '%s: 127.0.0.1:%s\n' "$tok" "$VPORT" >> "$TOKFILE"
+    printf '%s\n' "$VPORT" > "/etc/rdp-conf/$g_login.port"
+    chmod 644 "/etc/rdp-conf/$g_login.port"
+    printf '%s:%s:%s' "$g_login" "$g_pass" "$tok" >> "$NEWCONF"
+    [ -n "$g_flags" ] && printf ':%s' "$g_flags" >> "$NEWCONF"
+    printf '\n' >> "$NEWCONF"
   else
     printf '%s\n' "$line" >> "$NEWCONF"
   fi
 
-  id "$login" >/dev/null 2>&1 || adduser -D -h "/home/$login" -s /bin/sh "$login"
-  echo "$login:$pass" | chpasswd
+  # производный env сессии (вместо session.d/); читает startwm
+  ENVF="/etc/rdp-conf/$g_login.env"
+  {
+    [ -n "$f_START_FF" ] && echo "START_FF=$f_START_FF"
+    [ -n "$f_START_TERMINAL" ] && echo "START_TERMINAL=$f_START_TERMINAL"
+    [ -n "$f_START_PANEL" ] && echo "START_PANEL=$f_START_PANEL"
+    [ -n "$f_KB_LAYOUT" ] && echo "KB_LAYOUT=$f_KB_LAYOUT"
+    [ -n "$f_KB_OPTION" ] && echo "KB_OPTION=$f_KB_OPTION"
+    [ -n "$f_WINE_SEED" ] && echo "WINE_SEED=$f_WINE_SEED"
+    true
+  } > "$ENVF"
+  chmod 644 "$ENVF"
 
-  # home: гарантируем владельца и права
-  mkdir -p "/home/$login"
-  chown "$login:$login" "/home/$login"
-  chmod 700 "/home/$login"
+  id "$g_login" >/dev/null 2>&1 || adduser -D -h "/home/$g_login" -s /bin/sh "$g_login"
+  echo "$g_login:$g_pass" | chpasswd
 
-  # профиль на mount: владелец + права
-  mkdir -p "/opt/rdp/profiles/$login"
-  chown "$login:$login" "/opt/rdp/profiles/$login"
-  chmod 700 "/opt/rdp/profiles/$login"
+  mkdir -p "/home/$g_login"
+  chown "$g_login:$g_login" "/home/$g_login"
+  chmod 700 "/home/$g_login"
 
-  # symlink .ffprof -> mount (форсим, чистим только реальный каталог)
-  if [ -d "/home/$login/.ffprof" ] && [ ! -L "/home/$login/.ffprof" ]; then
-    rm -rf "/home/$login/.ffprof"
+  mkdir -p "/opt/rdp/profiles/$g_login"
+  chown "$g_login:$g_login" "/opt/rdp/profiles/$g_login"
+  chmod 700 "/opt/rdp/profiles/$g_login"
+
+  if [ -d "/home/$g_login/.ffprof" ] && [ ! -L "/home/$g_login/.ffprof" ]; then
+    rm -rf "/home/$g_login/.ffprof"
   fi
-  ln -sfn "/opt/rdp/profiles/$login" "/home/$login/.ffprof"
+  ln -sfn "/opt/rdp/profiles/$g_login" "/home/$g_login/.ffprof"
 
-  # wine: каталог префикса на mount; содержимое засеет сессия из tar
-  mkdir -p "/opt/rdp/wine/$login"
-  chown "$login:$login" "/opt/rdp/wine/$login"
-  chmod 700 "/opt/rdp/wine/$login"
-
-  # лог сессии (x11vnc) на mount, владелец юзер
-  mkdir -p "/opt/rdp/logs/$login"
-  chown "$login:$login" "/opt/rdp/logs/$login"
-  chmod 700 "/opt/rdp/logs/$login"
+  mkdir -p "/opt/rdp/wine/$g_login"
+  chown "$g_login:$g_login" "/opt/rdp/wine/$g_login"
+  chmod 700 "/opt/rdp/wine/$g_login"
 
   CREATED=$((CREATED+1))
   IDX=$((IDX+1))
@@ -137,7 +169,6 @@ if [ "$CREATED" -eq 0 ]; then
   rm -f "$NEWCONF"
   exit 1
 fi
-# дописанные токены сохраняются в users.conf (ссылка стабильна между repull)
 if [ "$WEB_ENABLE" = yes ]; then mv "$NEWCONF" "$USERS_CONF"; else rm -f "$NEWCONF"; fi
 
 mkdir -p /run/dbus /var/run/xrdp /tmp/.X11-unix /etc/xrdp
@@ -149,11 +180,10 @@ pkill -9 xrdp 2>/dev/null || true
 pkill -9 x11vnc 2>/dev/null || true
 pkill -9 -f websockify 2>/dev/null || true
 
-# порт: ТОЛЬКО секция [Globals]; port=-1 в [Xorg]/[Xvnc] трогать нельзя
+# порт: ТОЛЬКО секция [Globals]; порт в [Xorg]/[Xvnc] трогать нельзя
 sed -i "/^\[Globals\]/,/^\[/ s/^port=.*/port=$RDP_PORT/" /etc/xrdp/xrdp.ini
 echo "xrdp listen port: $RDP_PORT"
 
-# xrdp.ini: оптимизация + TLS
 sed -i 's/^max_bpp=.*/max_bpp=16/' /etc/xrdp/xrdp.ini
 grep -q '^tcp_nodelay' /etc/xrdp/xrdp.ini || echo 'tcp_nodelay=true' >> /etc/xrdp/xrdp.ini
 
@@ -171,8 +201,7 @@ sed -i 's/^certificate=.*/certificate=\/opt\/rdp\/tls\/cert.pem/' /etc/xrdp/xrdp
 sed -i 's/^key_file=.*/key_file=\/opt\/rdp\/tls\/key.pem/' /etc/xrdp/xrdp.ini
 grep -q '^ssl_protocols' /etc/xrdp/xrdp.ini || echo 'ssl_protocols=TLSv1.2,TLSv1.3' >> /etc/xrdp/xrdp.ini
 
-# каналы: в 0.10 управляет секция [Channels], ключа AllowChannels нет.
-# drdynvc оставляем true — иначе ломается dynamic resize/GFX.
+# каналы: в 0.10 управляет секция [Channels]
 sed -i \
   -e '/^\[Channels\]/,/^\[/ s/^rdpdr=.*/rdpdr=false/' \
   -e '/^\[Channels\]/,/^\[/ s/^rail=.*/rail=false/' \
@@ -181,7 +210,7 @@ sed -i \
   -e '/^\[Channels\]/,/^\[/ s/^cliprdr=.*/cliprdr=true/' \
   /etc/xrdp/xrdp.ini
 
-# AUTHFAIL для fail2ban пишется на INFO — не даём понизить уровень
+# AUTHFAIL для fail2ban пишется на INFO
 sed -i '/^\[Logging\]/,/^\[/ s/^LogLevel=.*/LogLevel=INFO/' /etc/xrdp/sesman.ini
 
 cat > /usr/local/bin/myff <<'FFEOF'
@@ -337,10 +366,21 @@ chmod 755 /opt/rdp/wine-seed.sh
 cat > /etc/xrdp/startwm.sh <<'WMEOF'
 #!/bin/sh
 U=$(id -un)
-. /opt/rdp/wine-seed.sh
-wine_seed
 export WINEPREFIX="/opt/rdp/wine/$U"
 
+START_FF=yes; START_TERMINAL=yes; START_PANEL=yes
+KB_LAYOUT="us,ru"; KB_OPTION="grp:alt_shift_toggle"
+WINE_SEED=yes
+[ -f "/etc/rdp-conf/$U.env" ] && . "/etc/rdp-conf/$U.env"
+
+# засев .NET можно выключить на юзера флагом
+if [ "$WINE_SEED" != "no" ]; then
+  . /opt/rdp/wine-seed.sh
+  wine_seed
+fi
+
+# dbus: фиксированный путь сокета + сброс старого bus (детерминированно
+# и на ROS, и на VPS; dbus-launch с абстрактным сокетом на VPS ломался)
 export XDG_RUNTIME_DIR=/tmp/runtime-$U
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 rm -f "$XDG_RUNTIME_DIR/bus"
@@ -348,10 +388,6 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork >/dev/null 2>&1 &
 export MOZ_DISABLE_CONTENT_SANDBOX=1
 export BROWSER=myff
-
-START_FF=yes; START_TERMINAL=yes; START_PANEL=yes
-KB_LAYOUT="us,ru"; KB_OPTION="grp:alt_shift_toggle"
-[ -f "/opt/rdp/session.d/$U.conf" ] && . "/opt/rdp/session.d/$U.conf"
 
 PROF="$HOME/.ffprof"
 mkdir -p "$PROF"
@@ -384,17 +420,18 @@ if [ "$START_TERMINAL" = yes ]; then lxterminal --geometry=100x30 & fi
 xbindkeys &
 setxkbmap -layout "$KB_LAYOUT" -option "$KB_OPTION"
 
-# noVNC: зеркало этой же сессии. Порт фиксирован за юзером (не за дисплеем),
-# только localhost, без RFB-пароля — аутентификация токеном на websockify.
-# Умирает вместе с X-сессией. Второй дисплей того же юзера — порт занят, skip.
-if [ -f "/etc/rdp-web/$U.port" ]; then
-  VPORT=$(cat "/etc/rdp-web/$U.port")
+# noVNC: зеркало этой же сессии. Порт фиксирован за юзером, только
+# localhost, без RFB-пароля — аутентификация токеном на уровне
+# websockify. Без -o и -quiet: вывод идёт в общий поток сессии,
+# который уходит в entrypoint.log. -xrandr — следить за сменой
+# размера при RDP-реконнекте.
+if [ -f "/etc/rdp-conf/$U.port" ]; then
+  VPORT=$(cat "/etc/rdp-conf/$U.port")
   if netstat -ltn 2>/dev/null | grep -q ":$VPORT "; then
     echo "x11vnc: port $VPORT busy, web mirror skipped" >&2
   else
     x11vnc -display "$DISPLAY" -localhost -nopw -rfbport "$VPORT" \
-      -forever -shared -noxdamage -xkb -quiet \
-      -o "/opt/rdp/logs/$U/x11vnc.log" &
+      -forever -shared -noxdamage -xkb -xrandr &
   fi
 fi
 
@@ -428,7 +465,6 @@ if [ ! -S /var/run/xrdp/sesman.socket ]; then
 fi
 
 if [ "$WEB_ENABLE" = yes ]; then
-  # один websockify от root: TLS + noVNC static + маршрутизация по токенам
   PYTHONUNBUFFERED=1 websockify \
     --web /usr/share/novnc \
     --cert /opt/rdp/tls/cert.pem --key /opt/rdp/tls/key.pem \
@@ -437,25 +473,27 @@ if [ "$WEB_ENABLE" = yes ]; then
     "$NOVNC_PORT" &
   echo "noVNC listen port: $NOVNC_PORT (TLS, token auth)"
 
-  # ссылки для root: HOST заменить на внешний IP/DDNS (или задать WEB_HOST)
   WHOST="${WEB_HOST:-HOST}"
-  while IFS=':' read -r login pass token rest; do
-    case "$login" in ''|\#*|*[!A-Za-z0-9_-]*) continue ;; esac
-    [ -n "$pass" ] || continue
-    [ -n "$token" ] || continue
-    echo "WEB login=$login url=https://$WHOST:$NOVNC_PORT/vnc.html?path=websockify?token=$token"
+  while IFS= read -r line || [ -n "$line" ]; do
+    parse_user_line "$line"
+    case "$g_login" in ''|\#*|*[!A-Za-z0-9_-]*) continue ;; esac
+    [ -n "$g_pass" ] || continue
+    [ -n "$g_token" ] || continue
+    echo "WEB login=$g_login url=https://$WHOST:$NOVNC_PORT/vnc.html?path=websockify?token=$g_token"
   done < "$USERS_CONF"
 
-  # автостарт сессии без RDP: sesrun создаёт сессию через sesman,
-  # последующий RDP-вход reconnect'ится в тот же дисплей (Policy=Default, bpp=16)
+  # автостарт сессии через sesrun для юзеров с флагом
   if command -v xrdp-sesrun >/dev/null 2>&1; then
-    while IFS=':' read -r login pass token rest; do
-      case "$login" in ''|\#*|*[!A-Za-z0-9_-]*) continue ;; esac
-      [ -n "$pass" ] || continue
-      grep -qs '^[[:space:]]*WEB_AUTOSTART=yes' "/opt/rdp/session.d/$login.conf" || continue
-      echo "WEB autostart session: $login"
-      printf '%s\n' "$pass" | xrdp-sesrun -F 0 -g 1280x800 -b 16 -t Xorg "$login" \
-        || echo "WARN: sesrun failed for $login"
+    while IFS= read -r line || [ -n "$line" ]; do
+      parse_user_line "$line"
+      case "$g_login" in ''|\#*|*[!A-Za-z0-9_-]*) continue ;; esac
+      [ -n "$g_pass" ] || continue
+      [ "$f_WEB_AUTOSTART" = yes ] || continue
+      WGEOM=1280x800
+      case "$f_WEB_GEOMETRY" in [0-9]*x[0-9]*) WGEOM="$f_WEB_GEOMETRY" ;; esac
+      echo "WEB autostart session: $g_login geometry=$WGEOM"
+      printf '%s\n' "$g_pass" | xrdp-sesrun -F 0 -g "$WGEOM" -b 16 -t Xorg "$g_login" \
+        || echo "WARN: sesrun failed for $g_login"
     done < "$USERS_CONF"
   fi
 fi
