@@ -20,7 +20,7 @@ RUN apk add --no-cache \
     geany dos2unix \
     winetricks@edge-testing \
     freerdp cabextract wget \
-    x11vnc novnc websockify
+    x11vnc novnc websockify xxkb musl-locales
 
 RUN echo "allowed_users=anybody" > /etc/X11/Xwrapper.config
 
