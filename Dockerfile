@@ -1,3 +1,29 @@
+# --- Этап 1: сборка xxkb (всё отсюда не попадёт в финальный образ) ---
+FROM alpine:3.21 AS builder
+
+RUN apk add --no-cache \
+    build-base \
+    imake \
+    xorg-cf-files \
+    libx11-dev \
+    libxpm-dev \
+    libxt-dev \
+    curl
+
+WORKDIR /build
+RUN curl -L "https://sourceforge.net/projects/xxkb/files/xxkb-1.11.1-src.tar.gz/download" \
+    -o xxkb.tar.gz \
+    && tar -xzf xxkb.tar.gz \
+    && mv xxkb-1.11.1 xxkb 2>/dev/null || true
+
+WORKDIR /build/xxkb
+RUN xmkmf \
+    && make \
+    && mkdir -p /install/usr/bin /install/usr/lib/X11/app-defaults \
+    && cp xxkb /install/usr/bin/ \
+    && cp XXkb* /install/usr/lib/X11/app-defaults/ 2>/dev/null || true
+
+# --- Этап 2: финальный образ ---
 FROM alpine:3.21
 
 RUN echo "@edge-community https://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories && \
@@ -5,24 +31,27 @@ RUN echo "@edge-community https://dl-cdn.alpinelinux.org/alpine/edge/community" 
 
 RUN apk add --no-cache \
     xrdp xorgxrdp xorg-server \
-    xf86-video-dummy xf86-input-libinput \
     openbox tint2 pcmanfm \
     firefox-esr \
     mc 7zip xarchiver xdg-utils \
     lxterminal \
     openssh-client openssl \
-    dbus-x11 xauth sed tzdata \
-    xbindkeys \
+    xauth sed tzdata \
     setxkbmap xkeyboard-config \
     ttf-dejavu terminus-font \
     shadow \
+    musl-locales \
     wine@edge-community \
     geany dos2unix \
     winetricks@edge-testing \
     freerdp cabextract wget \
-    x11vnc novnc websockify xxkb musl-locales
+    x11vnc novnc websockify \
+    libx11 libxpm libxt
 
 RUN echo "allowed_users=anybody" > /etc/X11/Xwrapper.config
+
+# xxkb из builder-этапа
+COPY --from=builder /install/usr/ /usr/
 
 COPY VERSION /etc/rdp-version
 COPY entrypoint.sh /entrypoint.sh
