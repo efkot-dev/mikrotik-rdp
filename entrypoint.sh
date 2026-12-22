@@ -414,7 +414,31 @@ if [ "$START_PANEL" = yes ]; then tint2 & fi
 if [ "$START_TERMINAL" = yes ]; then lxterminal --geometry=200x60 & fi
 
 setxkbmap -layout "$KB_LAYOUT" -option "$KB_OPTION"
-command -v xxkb >/dev/null 2>&1 && xxkb &
+# xxkb (tray): ждём сигнал готовности трея — корневую установку
+# _NET_SYSTEM_TRAY_S0, которую tint2 выставляет атомарно после
+# загрузки иконок. До неё xxkb падает с "Incomplete geometry for
+# mainwindow" (слепые ретраи бессмысленны: tint2 на слабом VPS
+# стартует >60с). Если tint2 рестартует (RDP-resize) и xxkb умирает —
+# ждём systray снова и перезапускаем. Цикл живёт только пока сессия,
+# отдельного демона нет; при START_PANEL=no не нужен вовсе.
+if [ "$START_PANEL" = yes ]; then
+(
+  command -v xxkb >/dev/null 2>&1 || exit 0
+  command -v xprop >/dev/null 2>&1 || exit 0
+  while :; do
+    i=0
+    while [ "$i" -lt 120 ]; do
+      xprop -root _NET_SYSTEM_TRAY_S0 >/dev/null 2>&1 && break
+      sleep 1
+      i=$((i+1))
+    done
+    xxkb >/dev/null 2>&1 &
+    XP=$!
+    wait "$XP" 2>/dev/null
+    sleep 3
+  done
+) &
+fi
 
 # noVNC: зеркало этой же сессии. Порт фиксирован за юзером, только
 # localhost, без RFB-пароля — аутентификация токеном на уровне
