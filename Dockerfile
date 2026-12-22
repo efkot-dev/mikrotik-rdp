@@ -1,4 +1,4 @@
-# --- Этап 1: сборка xxkb ---
+# --- builder: xxkb (бинарник + картинки; конфиг берём из репо) ---
 FROM alpine:3.21 AS builder
 
 RUN apk add --no-cache \
@@ -12,22 +12,19 @@ RUN apk add --no-cache \
     curl
 
 WORKDIR /build
-
 RUN curl -L "https://sourceforge.net/projects/xxkb/files/xxkb-1.11.1-src.tar.gz/download" \
     -o xxkb.tar.gz \
     && tar -xzf xxkb.tar.gz \
     && mv xxkb-1.11.1 xxkb 2>/dev/null || true
 
 WORKDIR /build/xxkb
-
 RUN xmkmf \
     && make \
-    && mkdir -p /install/usr/bin /install/usr/share/X11/app-defaults /install/usr/share/xxkb \
+    && mkdir -p /install/usr/bin /install/usr/share/xxkb \
     && cp xxkb /install/usr/bin/ \
-    && cp XXkb.ad /install/usr/share/X11/app-defaults/XXkb \
-    && cp *.xpm /install/usr/share/xxkb/ 2>/dev/null || true
+    && find . -name '*.xpm' -exec cp {} /install/usr/share/xxkb/ \;
 
-# --- Этап 2: финальный образ ---
+# --- финальный образ ---
 FROM alpine:3.21
 
 RUN echo "@edge-community https://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories && \
@@ -54,7 +51,10 @@ RUN apk add --no-cache \
 
 RUN echo "allowed_users=anybody" > /etc/X11/Xwrapper.config
 
-COPY --from=builder /install/usr/ /usr/
+# xxkb: бинарник и картинки из builder, app-defaults из репо (источник истины)
+COPY --from=builder /install/usr/bin/xxkb /usr/bin/xxkb
+COPY --from=builder /install/usr/share/xxkb/ /usr/share/xxkb/
+COPY rootfs/XXkb /usr/share/X11/app-defaults/XXkb
 
 COPY VERSION /etc/rdp-version
 COPY entrypoint.sh /entrypoint.sh
