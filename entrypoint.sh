@@ -19,6 +19,7 @@ fi
 touch "$EP_LOG"
 chmod 600 "$EP_LOG"
 exec >>"$EP_LOG" 2>&1
+#ts() { echo "[$(date '+%F %T')] $*"; }
 
 # TZ файлом: переменная окружения может не дойти до сессии, /etc/localtime видят все
 TZ="${TZ:-UTC}"
@@ -169,6 +170,7 @@ if [ "$CREATED" -eq 0 ]; then
   rm -f "$NEWCONF"
   exit 1
 fi
+
 if [ "$WEB_ENABLE" = yes ]; then mv "$NEWCONF" "$USERS_CONF"; else rm -f "$NEWCONF"; fi
 
 mkdir -p /run/dbus /var/run/xrdp /tmp/.X11-unix /etc/xrdp
@@ -196,6 +198,7 @@ if [ ! -f /opt/rdp/tls/cert.pem ] || [ ! -f /opt/rdp/tls/key.pem ]; then
 fi
 chmod 644 /opt/rdp/tls/cert.pem
 chmod 600 /opt/rdp/tls/key.pem
+
 sed -i 's/^security_layer=.*/security_layer=tls/' /etc/xrdp/xrdp.ini
 sed -i 's/^certificate=.*/certificate=\/opt\/rdp\/tls\/cert.pem/' /etc/xrdp/xrdp.ini
 sed -i 's/^key_file=.*/key_file=\/opt\/rdp\/tls\/key.pem/' /etc/xrdp/xrdp.ini
@@ -378,14 +381,11 @@ if [ "$WINE_SEED" != "no" ]; then
   . /opt/rdp/wine-seed.sh
   wine_seed
 fi
-
-# dbus: фиксированный путь сокета + сброс старого bus (детерминированно
-# и на ROS, и на VPS; dbus-launch с абстрактным сокетом на VPS ломался)
+export LANG=ru_RU.UTF-8
+export LC_ALL=ru_RU.UTF-8
 export XDG_RUNTIME_DIR=/tmp/runtime-$U
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-rm -f "$XDG_RUNTIME_DIR/bus"
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --nofork >/dev/null 2>&1 &
+unset DBUS_SESSION_BUS_ADDRESS
 export MOZ_DISABLE_CONTENT_SANDBOX=1
 export BROWSER=myff
 
@@ -405,20 +405,19 @@ user_pref("browser.cache.memory.capacity", 32768);
 user_pref("browser.shell.checkDefaultBrowser", false);
 EOF
 
-if [ ! -f "$HOME/.xbindkeysrc" ]; then cat > "$HOME/.xbindkeysrc" <<'KBEOF'
-"myff"
-  control+alt + f
-"lxterminal"
-  control+alt + t
-KBEOF
-fi
-
 openbox-session &
 WMPID=$!
 if [ "$START_PANEL" = yes ]; then tint2 & fi
-if [ "$START_TERMINAL" = yes ]; then lxterminal --geometry=100x30 & fi
-xbindkeys &
+if [ "$START_TERMINAL" = yes ]; then lxterminal --geometry=200x60 & fi
+
 setxkbmap -layout "$KB_LAYOUT" -option "$KB_OPTION"
+if [ ! -f "$HOME/.xxkbrc" ]; then cat > "$HOME/.xxkbrc" <<'XXEOF'
+xxkb.button.enable: yes
+xxkb.beep: no
+xxkb.tray: yes
+XXEOF
+fi
+command -v xxkb >/dev/null 2>&1 && xxkb &
 
 # noVNC: зеркало этой же сессии. Порт фиксирован за юзером, только
 # localhost, без RFB-пароля — аутентификация токеном на уровне
@@ -438,8 +437,11 @@ if [ -f "/etc/rdp-conf/$U.port" ]; then
   if netstat -ltn 2>/dev/null | grep -q ":$VPORT "; then
     echo "x11vnc: port $VPORT still busy, web mirror skipped" >&2
   else
+    ulimit -n 4096 2>/dev/null || true
     x11vnc -display "$DISPLAY" -localhost -noipv6 -nopw -rfbport "$VPORT" \
-      -forever -shared -noxdamage -xkb -xrandr &
+      -forever -shared -xkb -xrandr \
+      -nowf -noscr -noxrecord -repeat\
+      -wait 30 -defer 30 &
     echo $! > "$PIDF"
   fi
 fi
@@ -458,10 +460,7 @@ cleanup() {
   wait
 }
 trap cleanup TERM INT
-
-dbus-daemon --system --fork || true
 /usr/sbin/xrdp-sesman --nodaemon >/var/log/sesman.log 2>&1 &
-
 for i in $(seq 1 30); do
   [ -S /var/run/xrdp/sesman.socket ] && break
   sleep 0.5
