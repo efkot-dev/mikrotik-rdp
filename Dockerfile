@@ -22,9 +22,10 @@ WORKDIR /build/xxkb
 
 RUN xmkmf \
     && make \
-    && mkdir -p /install/usr/bin /install/usr/lib/X11/app-defaults \
+    && mkdir -p /install/usr/bin /install/usr/share/X11/app-defaults /install/usr/share/xxkb \
     && cp xxkb /install/usr/bin/ \
-    && cp XXkb* /install/usr/lib/X11/app-defaults/ 2>/dev/null || true
+    && cp XXkb.ad /install/usr/share/X11/app-defaults/XXkb \
+    && cp *.xpm /install/usr/share/xxkb/ 2>/dev/null || true
 
 # --- Этап 2: финальный образ ---
 FROM alpine:3.21
