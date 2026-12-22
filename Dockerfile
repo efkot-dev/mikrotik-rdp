@@ -37,7 +37,7 @@ RUN apk add --no-cache \
     mc 7zip xarchiver xdg-utils \
     lxterminal \
     openssh-client openssl \
-    xauth sed tzdata \
+    xauth xprop sed tzdata \
     setxkbmap xkeyboard-config \
     ttf-dejavu terminus-font \
     shadow \
