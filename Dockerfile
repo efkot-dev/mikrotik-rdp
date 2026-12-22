@@ -1,4 +1,4 @@
-# --- Этап 1: сборка xxkb (всё отсюда не попадёт в финальный образ) ---
+# --- Этап 1: сборка xxkb ---
 FROM alpine:3.21 AS builder
 
 RUN apk add --no-cache \
@@ -8,15 +8,18 @@ RUN apk add --no-cache \
     libx11-dev \
     libxpm-dev \
     libxt-dev \
+    libxext-dev \
     curl
 
 WORKDIR /build
+
 RUN curl -L "https://sourceforge.net/projects/xxkb/files/xxkb-1.11.1-src.tar.gz/download" \
     -o xxkb.tar.gz \
     && tar -xzf xxkb.tar.gz \
     && mv xxkb-1.11.1 xxkb 2>/dev/null || true
 
 WORKDIR /build/xxkb
+
 RUN xmkmf \
     && make \
     && mkdir -p /install/usr/bin /install/usr/lib/X11/app-defaults \
@@ -46,11 +49,10 @@ RUN apk add --no-cache \
     winetricks@edge-testing \
     freerdp cabextract wget \
     x11vnc novnc websockify \
-    libx11 libxpm libxt
+    libx11 libxpm libxt libxext
 
 RUN echo "allowed_users=anybody" > /etc/X11/Xwrapper.config
 
-# xxkb из builder-этапа
 COPY --from=builder /install/usr/ /usr/
 
 COPY VERSION /etc/rdp-version
