@@ -30,6 +30,9 @@ if [ -f "/usr/share/zoneinfo/$TZ" ]; then
 fi
 echo "=== start $(date '+%F %T %Z') version $VER ==="
 
+export LANG="${LANG:-ru_RU.UTF-8}"
+export LC_ALL="${LC_ALL:-ru_RU.UTF-8}"
+
 # ---- порты и веб-доступ ----
 RDP_PORT="${RDP_PORT:-3389}"
 case "$RDP_PORT" in ''|*[!0-9]*) echo "WARN: bad RDP_PORT, fallback 3389"; RDP_PORT=3389 ;; esac
@@ -381,8 +384,8 @@ if [ "$WINE_SEED" != "no" ]; then
   . /opt/rdp/wine-seed.sh
   wine_seed
 fi
-export LANG=ru_RU.UTF-8
-export LC_ALL=ru_RU.UTF-8
+export LANG="${LANG:-ru_RU.UTF-8}"
+export LC_ALL="${LC_ALL:-ru_RU.UTF-8}"
 export XDG_RUNTIME_DIR=/tmp/runtime-$U
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 unset DBUS_SESSION_BUS_ADDRESS
