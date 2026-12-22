@@ -414,12 +414,6 @@ if [ "$START_PANEL" = yes ]; then tint2 & fi
 if [ "$START_TERMINAL" = yes ]; then lxterminal --geometry=200x60 & fi
 
 setxkbmap -layout "$KB_LAYOUT" -option "$KB_OPTION"
-if [ ! -f "$HOME/.xxkbrc" ]; then cat > "$HOME/.xxkbrc" <<'XXEOF'
-xxkb.button.enable: yes
-xxkb.beep: no
-xxkb.tray: yes
-XXEOF
-fi
 command -v xxkb >/dev/null 2>&1 && xxkb &
 
 # noVNC: зеркало этой же сессии. Порт фиксирован за юзером, только
