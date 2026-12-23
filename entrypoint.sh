@@ -380,7 +380,7 @@ wine_corefonts() {
   LOG="$WINEPREFIX/wine-corefonts-$U.log"
   (
     exec 9>"$WINEPREFIX/.rdp-corefonts.lock"
-    flock -w 900 9 || exit 0
+    flock -n 9 || exit 0
     [ -f "$CFMARK" ] && exit 0
     echo "$(date '+%F %T') corefonts start user=$U"
     timeout 900 env WINEDEBUG=-all winetricks -q corefonts
