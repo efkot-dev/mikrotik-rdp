@@ -47,9 +47,14 @@ RUN apk add --no-cache \
     winetricks@edge-testing \
     freerdp cabextract wget \
     x11vnc novnc websockify \
-    libx11 libxpm libxt libxext
+    libx11 libxpm libxt libxext \
+    keepassxc keepassxc-firefox-manifest
 
 RUN echo "allowed_users=anybody" > /etc/X11/Xwrapper.config
+
+# FF сам поставит KeePassXC-Browser в профиль (профиль на mount → переживает repull)
+RUN mkdir -p /etc/firefox/policies && \
+    printf '%s\n' '{"policies":{"ExtensionSettings":{"keepassxc-browser@keepassxc.org":{"installation_mode":"normal_installed","install_url":"https://addons.mozilla.org/firefox/downloads/latest/keepassxc-browser/latest.xpi"}}}}' > /etc/firefox/policies/policies.json
 
 # xxkb: бинарник и картинки из builder, app-defaults из репо (источник истины)
 COPY --from=builder /install/usr/bin/xxkb /usr/bin/xxkb
