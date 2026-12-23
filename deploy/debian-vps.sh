@@ -106,6 +106,28 @@ if [ -d "$DATA/session.d" ]; then
   echo ">> NOTE: $DATA/session.d больше не читается — перенеси флаги в строки users.conf"
 fi
 
+# 4.5. wine-dotnet472-diff.tar.gz: локально или GitHub Releases (прямая ссылка).
+#      Качаем на хосте; entrypoint лишь потребляет готовый файл и мягко
+#      пропускает засев, если файла нет (ROS — как раньше, кладём руками).
+WINE_DIFF="$DATA/wine-dotnet472-diff.tar.gz"
+WINE_DIFF_URL="${WINE_DIFF_URL:-https://github.com/efkot-dev/mikrotik-rdp/releases/download/wine-diff/wine-dotnet472-diff.tar.gz}"
+if [ -f "$WINE_DIFF" ]; then
+  echo ">> wine-dotnet472-diff.tar.gz уже есть — не трогаем"
+else
+  echo ">> скачиваю $WINE_DIFF_URL"
+  curl -fL --connect-timeout 15 --speed-time 30 --speed-limit 1024 \
+       -o "$WINE_DIFF.part" "$WINE_DIFF_URL" \
+    || { echo "!! скачивание оборвалось"; rm -f "$WINE_DIFF.part"; }
+  if [ -f "$WINE_DIFF.part" ] && tar -tzf "$WINE_DIFF.part" >/dev/null 2>&1; then
+    mv "$WINE_DIFF.part" "$WINE_DIFF"
+    chmod 644 "$WINE_DIFF"
+    echo ">> wine-dotnet472-diff.tar.gz готов ($(du -h "$WINE_DIFF" | cut -f1))"
+  else
+    echo "!! файла нет или он не валидный tar.gz — удаляю, засев будет пропущен"
+    rm -f "$WINE_DIFF.part"
+  fi
+fi
+
 # 5. nftables: rate-limit новых соединений к RDP и noVNC.
 #    Своя таблица, policy accept — чужие правила и SSH не затрагиваются.
 install -d /etc/nftables.d
