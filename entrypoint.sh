@@ -260,6 +260,44 @@ exec wine "$WP/drive_c/ProgramData/HeidiSQL/heidisql.exe" "$@"
 HeidiEOF
 chmod +x /usr/local/bin/myHeidi
 
+cat > /usr/local/bin/mykp <<'KPEOF'
+#!/bin/sh
+# KeePassXC: init (БД/мастер/конфиг) + запуск разблокированным.
+# Каталог создаётся здесь => опт-ин: пока его нет, автостарта нет.
+KP_DIR="$HOME/.ffprof/keepass"
+DB="$KP_DIR/vault.kdbx"
+MASTER="$KP_DIR/.master"
+CFG="$KP_DIR/config/keepassxc.ini"
+
+mkdir -p "$KP_DIR/config" "$HOME/.config"
+chmod 700 "$KP_DIR"
+ln -sfn "$KP_DIR/config" "$HOME/.config/keepassxc"
+
+if [ ! -f "$DB" ]; then
+  [ -f "$MASTER" ] || ( umask 077; openssl rand -hex 32 > "$MASTER" )
+  printf '%s\n%s\n' "$(cat "$MASTER")" "$(cat "$MASTER")" \
+    | keepassxc-cli db-create --set-password "$DB" >/dev/null 2>&1 || true
+fi
+
+if [ ! -f "$CFG" ]; then
+  ( umask 077; cat > "$CFG" <<'INI'
+[General]
+ConfigVersion=2
+
+[Browser]
+Enabled=true
+Firefox=true
+INI
+  )
+fi
+
+if [ -f "$DB" ] && [ -f "$MASTER" ]; then
+  exec keepassxc --pw-stdin "$DB" < "$MASTER"
+fi
+exec keepassxc "$DB"
+KPEOF
+chmod +x /usr/local/bin/mykp
+
 cat > /etc/xdg/openbox/menu.xml <<'MENUEOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu xmlns="http://openbox.org/3.4/menu">
@@ -271,6 +309,7 @@ cat > /etc/xdg/openbox/menu.xml <<'MENUEOF'
   <item label="Geany (Блокнот)"><action name="Execute"><command>geany</command></action></item>
   <item label="WinBox"><action name="Execute"><command>mywb</command></action></item>
   <item label="HeidiSQL"><action name="Execute"><command>myHeidi</command></action></item>
+  <item label="KeePassXC"><action name="Execute"><command>mykp</command></action></item>
   <item label="Files"><action name="Execute"><command>pcmanfm</command></action></item>
   <item label="Midnight Commander"><action name="Execute"><command>lxterminal -e mc</command></action></item>
   <item label="Завершить сессию"><action name="Exit"/></item>
@@ -498,6 +537,10 @@ fi
 
 sleep 1
 if [ "$START_FF" = yes ]; then myff; fi
+# KeePassXC: опт-ин по наличию каталога (создаётся кликом по меню KeePassXC).
+if [ -d "$HOME/.ffprof/keepass" ]; then
+  command -v mykp >/dev/null 2>&1 && mykp &
+fi
 wait $WMPID
 WMEOF
 chmod +x /etc/xrdp/startwm.sh
