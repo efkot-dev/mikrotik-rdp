@@ -364,7 +364,28 @@ wine_seed() {
     echo "$(date '+%F %T') seed failed rc=$rc" >>"$LOG" 2>&1 || true
     return "$rc"
   fi
-  return 0
+    return 0
+}
+
+# corefonts: отдельный асинхронный шаг, свой маркер winetricks
+# (drive_c/windows/Fonts/corefonts.installed). Не блокирует вход;
+# flock от параллельных; не доделал -> повтор на следующей сессии.
+wine_corefonts() {
+  U="$(id -un)"
+  WINEPREFIX="/opt/rdp/wine/$U"
+  export WINEPREFIX
+  [ -d "$WINEPREFIX/drive_c" ] || return 0
+  CFMARK="$WINEPREFIX/drive_c/windows/Fonts/corefonts.installed"
+  [ -f "$CFMARK" ] && return 0
+  LOG="$WINEPREFIX/wine-corefonts-$U.log"
+  (
+    exec 9>"$WINEPREFIX/.rdp-corefonts.lock"
+    flock -w 900 9 || exit 0
+    [ -f "$CFMARK" ] && exit 0
+    echo "$(date '+%F %T') corefonts start user=$U"
+    timeout 900 env WINEDEBUG=-all winetricks -q corefonts
+    echo "$(date '+%F %T') corefonts rc=$?"
+  ) >>"$LOG" 2>&1 &
 }
 RDP_SEED_EOF
 chmod 755 /opt/rdp/wine-seed.sh
@@ -383,6 +404,7 @@ WINE_SEED=yes
 if [ "$WINE_SEED" != "no" ]; then
   . /opt/rdp/wine-seed.sh
   wine_seed
+  wine_corefonts
 fi
 export LANG="${LANG:-ru_RU.UTF-8}"
 export LC_ALL="${LC_ALL:-ru_RU.UTF-8}"
