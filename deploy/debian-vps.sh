@@ -26,6 +26,13 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y docker.io nftables fail2ban ca-certificates
 
+# 1.5 убрать контейнер ДО рестарта демона: иначе restart-policy воскресит
+# его на время systemctl restart docker (бут A -> автостарт -> засев),
+# а последующий rm -f убьёт wineboot на середине -> оборванный префикс.
+if command -v docker >/dev/null 2>&1; then
+  docker rm -f rdp-desktop >/dev/null 2>&1 || true
+fi
+
 # 2. Docker без iptables: фильтрация целиком на хосте (nftables/fail2ban)
 install -d /etc/docker
 if [ -f /etc/docker/daemon.json ]; then
@@ -55,7 +62,7 @@ sysctl -q -w vm.swappiness=10
 #    формат строки: login:password[:token][:FLAG=val FLAG=val ...]
 #    токен сгенерит entrypoint при первом старте и допишет в строку;
 #    session.d больше не используется — все флаги в строке users.conf
-install -d -m 755 "$DATA" "$DATA/Soft"
+install -d -m 755 "$DATA"
 NEW_LOGIN=""; NEW_PASS=""
 if [ -f "$DATA/users.conf" ]; then
   echo ">> $DATA/users.conf уже есть — не трогаем. Правь вручную, затем: docker restart rdp-desktop"
