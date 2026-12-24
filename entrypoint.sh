@@ -279,17 +279,32 @@ if [ ! -f "$DB" ]; then
     | keepassxc-cli db-create --set-password "$DB" >/dev/null 2>&1 || true
 fi
 
-if [ ! -f "$CFG" ]; then
-  ( umask 077; cat > "$CFG" <<'INI'
-[General]
-ConfigVersion=2
-
-[Browser]
-Enabled=true
-Firefox=true
-INI
-  )
-fi
+# конфиг: гарантируем нужные ключи перед каждым запуском
+[ -f "$CFG" ] || ( umask 077; : > "$CFG" )
+kp_set() {
+  awk -v sec="[$1]" -v key="$2" -v val="$3" '
+    BEGIN { insec=0; done=0; hassec=0 }
+    {
+      if ($0 ~ /^\[/) {
+        if (insec && !done) { print key "=" val; done=1 }
+        insec = ($0 == sec); if (insec) hassec=1
+        print; next
+      }
+      if (insec && $0 ~ "^" key "=") { print key "=" val; done=1; next }
+      print
+    }
+    END {
+      if (!hassec) { print ""; print sec; print key "=" val }
+      else if (!done) { print key "=" val }
+    }
+  ' "$CFG" > "$CFG.tmp" && mv "$CFG.tmp" "$CFG"
+}
+kp_set GUI Language ru
+kp_set GUI ShowTrayIcon true
+kp_set GUI MinimizeToTray true
+kp_set GUI MinimizeOnStartup true
+kp_set Browser Enabled true
+chmod 600 "$CFG"
 
 if [ -f "$DB" ] && [ -f "$MASTER" ]; then
   exec keepassxc --pw-stdin "$DB" < "$MASTER"
