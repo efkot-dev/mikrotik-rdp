@@ -48,7 +48,7 @@ RUN apk add --no-cache \
     freerdp cabextract wget \
     x11vnc novnc websockify \
     libx11 libxpm libxt libxext \
-    keepassxc keepassxc-firefox-manifest
+    keepassxc keepassxc-firefox-manifest keepassxc-lang
 
 RUN echo "allowed_users=anybody" > /etc/X11/Xwrapper.config
 
